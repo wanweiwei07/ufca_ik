@@ -14,7 +14,7 @@ The solver returns **all** inverse kinematics solutions of a six-revolute (6R) m
 
 Paper: [ufc_ik.pdf](ufc_ik.pdf)
 
-Project page with live 3-D views of all solutions: https://wanweiwei07.github.io/ufc_ik/
+Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufc_ik/
 
 ## Quick start
 
@@ -72,7 +72,7 @@ const Q = ik.ik(T);                                       // array of 6-vectors
 | `ufc_ik/ufc_ik_c.py` | Python wrapper of the compiled C++ implementation (class `UfcIKC`) |
 | `ufc_ik/ufc_ik.js` | JavaScript implementation (class `UfcIK`) |
 | `ufc_ik/example.py` | A DH robot, a URDF robot, and a seven-axis arm with one joint held |
-| `ufc_ik/robots/` | Kinematics-only URDF files of the commercial arms of the experiments |
+| `ufc_ik/robots/` | Kinematics-only URDF files of commercial arms used in the experiments |
 | `ufc_ik.pdf` | The paper |
 | `index.html`, `assets/`, `data/`, `img/` | The project page |
 
