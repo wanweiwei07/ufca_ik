@@ -1,6 +1,7 @@
-# Unified, fast, and complete algebraic inverse kinematics for 6R manipulators
+# Unified, fast, and complete algebraic inverse kinematics
 
-Code, paper, and project page of the paper by Weiwei Wan and Kensuke Harada.
+Code, paper, and project page for *Unified, fast, and complete algebraic inverse kinematics for 6R manipulators*
+by Weiwei Wan and Kensuke Harada.
 
 The solver returns **all** inverse kinematics solutions of a six-revolute (6R) manipulator of **any** geometry.
 
