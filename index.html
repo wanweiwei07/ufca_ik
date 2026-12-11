@@ -63,14 +63,14 @@
   <h2>Abstract</h2>
   <p>
     Computing all inverse kinematics (IK) solutions of a general six-revolute (6R) manipulator is a long-standing
-    problem. The elimination method of Raghavan and Roth solves it in principle, but it has seen limited use for
-    two reasons. Its matrices consist of long symbolic expressions that have to be derived, and they become
+    problem. The elimination method of Raghavan and Roth solves it in principle, but the method has seen limited use for
+    two reasons. The matrices of the elimination consist of long symbolic expressions that have to be derived, and they become
     singular for the intersecting and parallel joint axes found in most practical robots. This paper overcomes
     both obstacles. First, we show that the matrices need not be derived. Their entries are coefficients of
     trigonometric polynomials and follow exactly from values of the forward kinematics at a few equally spaced
     angles. Second, we merge two arrangements of the loop-closure equation that retain the same three joint
-    angles. Each arrangement yields six equations, and we show that together they provide <em>eight</em>
-    independent ones. When the angle of the <em>middle</em> retained joint is fixed, these equations form an
+    angles. Each arrangement yields six equations, and we show that together they provide eight
+    independent ones. When the angle of the middle retained joint is fixed, these equations form an
     <span class="m">8\times8</span> linear system for the eight products of the sines and cosines of the other
     two angles. No equation has to be created by multiplication, which is the step that fails in the classical
     elimination. We show that the intersecting and parallel axes that cause this failure do not affect the merged
@@ -263,7 +263,7 @@ const Q = ik.ik(T);                                       // array of 6-vectors
 </main>
 
 <footer class="wrap">
-  <p>Code released under the MIT License. Robot meshes &copy; their respective vendors.</p>
+  <p>Code released under the MIT License. Paper &copy; the authors, all rights reserved. Robot meshes &copy; their respective vendors.</p>
 </footer>
 
 <script>

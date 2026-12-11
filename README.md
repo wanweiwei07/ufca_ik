@@ -119,5 +119,6 @@ Targets with a continuum of solutions are outside the scope of the solver, and i
 
 ## License
 
-The code is released under the MIT License. Robot meshes in `data/` are the vendors' visual models and remain the
-property of their respective vendors.
+The code is released under the MIT License. The paper (`ufc_ik.pdf`) is not covered by the MIT License. It is
+copyright of its authors, and all rights are reserved. Robot meshes in `data/` are the vendors' visual models and
+remain the property of their respective vendors.
