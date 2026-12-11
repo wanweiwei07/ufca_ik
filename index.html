@@ -40,7 +40,7 @@
   </div>
   <div class="card">
     <div class="big">Fast</div>
-    <p>all solutions in 23 &micro;s for general geometry and in 27&ndash;42 &micro;s for commercial six-axis arms in C++, and in about 2 ms in Python with NumPy</p>
+    <p>all solutions in 23 &micro;s for general geometry and 27&ndash;42 &micro;s for commercial six-axis arms in C++, about 2 ms in Python with NumPy</p>
   </div>
   <div class="card">
     <div class="big">Complete</div>
@@ -122,44 +122,42 @@
 
 <section>
   <h2>Method</h2>
-  <div class="split">
-    <figure>
-      <img src="img/fig_flow.png" alt="Flow of the solver" loading="lazy">
-      <figcaption>Flow of the solver (Figure 8 of the paper). The numbers in parentheses are equations of the paper.</figcaption>
-    </figure>
-    <div>
-      <ol class="steps">
-        <li><b>No symbolic derivation.</b> The matrices of the elimination hold coefficients of trigonometric
-            polynomials. Values of the forward kinematics at a few equally spaced angles give these coefficients
-            exactly, so nothing is derived for a robot.</li>
-        <li><b>Two arrangements.</b> The loop-closure equation is arranged in two ways that retain the same
-            three joint angles <span class="m">q_3</span>, <span class="m">q_4</span>, and
-            <span class="m">q_5</span>. Each arrangement yields six equations.</li>
-        <li><b>Eight equations.</b> Together, the two arrangements provide eight independent equations.</li>
-        <li><b>A linear system.</b> When the middle angle <span class="m">q_4</span> is fixed, the eight equations
-            form an <span class="m">8\times8</span> linear system for the eight products of the sines and cosines
-            of <span class="m">q_3</span> and <span class="m">q_5</span>. No equation is created by multiplication,
-            which is the step that fails in the classical elimination for intersecting and parallel axes.</li>
-        <li><b>Joint angles.</b> The angles <span class="m">q_4</span> follow from the merged system as
-            eigenvalues of a <span class="m">16\times16</span> matrix. For each of them, the system gives
-            <span class="m">q_3</span> and <span class="m">q_5</span>, and the remaining angles follow from these three.</li>
-        <li><b>Rank test and fallback.</b> A rank test decides for each target whether the retained joints can
-            be used. If not, three other consecutive joints are retained. If all six sets are rejected, a
-            fallback with one multiplication is used.</li>
-      </ol>
-    </div>
-  </div>
-  <div class="figrow">
-    <figure>
-      <img src="img/fig_overview.png" alt="Trigonometric polynomial method and overview of the solver" loading="lazy">
-      <figcaption>(a) The coefficients of a trigonometric polynomial follow from its values at equally spaced angles.
-        (b) Overview of the solver (Figure 2 of the paper).</figcaption>
-    </figure>
-    <figure>
-      <img src="img/fig_arrangements.png" alt="The two arrangements of the loop-closure equation" loading="lazy">
-      <figcaption>The two arrangements of the loop-closure equation, shown for a general 6R chain. Both retain
-        joints 3, 4, and 5 (Figure 5 of the paper).</figcaption>
-    </figure>
+  <div class="ideas">
+    <article class="idea">
+      <figure><img src="img/web_values.png" alt="A curve of degree 2 in the cosine and sine of an angle, its values at five equally spaced angles, and its four roots" loading="lazy"></figure>
+      <h3><span class="num">1</span>No symbolic derivation</h3>
+      <p>The matrices of the elimination hold coefficients of trigonometric polynomials in the joint angles.
+         A polynomial of degree <span class="m">K</span> has <span class="m">2K+1</span> coefficients, and its values
+         at <span class="m">2K+1</span> equally spaced angles give them exactly. These values are products of the
+         <span class="m">4\times4</span> matrices of the forward kinematics, so nothing is derived for a robot.</p>
+    </article>
+    <article class="idea">
+      <figure><img src="img/web_arrangements.png" alt="A six-joint chain drawn twice, with the joints coloured by their role in the two arrangements of the loop-closure equation" loading="lazy"></figure>
+      <h3><span class="num">2</span>Two arrangements, eight equations</h3>
+      <p>The loop-closure equation is arranged in two ways that retain the same three joint angles
+         <span class="m">q_3</span>, <span class="m">q_4</span>, and <span class="m">q_5</span>. The first describes
+         the axis of joint 6 as seen from link 2, and the second describes the axis of joint 2 as seen from link 5.
+         The angle of the described axis drops out, and two other angles are eliminated. Each arrangement yields
+         six equations, and four are common to both. This gives eight independent equations.</p>
+    </article>
+    <article class="idea">
+      <figure><img src="img/web_system.png" alt="An eight by eight matrix times a vector of eight unknowns, and the order in which the joint angles are computed" loading="lazy"></figure>
+      <h3><span class="num">3</span>A linear system</h3>
+      <p>When the middle angle <span class="m">q_4</span> is fixed, the eight equations form an
+         <span class="m">8\times8</span> linear system for the sines and cosines of <span class="m">q_3</span> and
+         <span class="m">q_5</span> and their products. No equation is created by multiplication, which is the step
+         that fails in the classical elimination for intersecting and parallel axes. The angles
+         <span class="m">q_4</span> of the solutions are eigenvalues of a <span class="m">16\times16</span> matrix.
+         For each of them, the system gives <span class="m">q_3</span> and <span class="m">q_5</span>, and the
+         other angles follow.</p>
+    </article>
+    <article class="idea">
+      <figure><img src="img/web_flow.png" alt="Flow of the solver for one target pose, with the rank test, the six sets of retained joints, and the fallback" loading="lazy"></figure>
+      <h3><span class="num">4</span>Rank test and fallback</h3>
+      <p>A rank test decides for each target whether the retained joints can be used. If not, three other
+         consecutive joints are retained, and there are six such sets. If all six are rejected, a fallback with one
+         multiplication is used. Every candidate is refined and verified against the target pose.</p>
+    </article>
   </div>
 </section>
 
