@@ -1,0 +1,60 @@
+<?xml version="1.0"?>
+<!-- Kinova Gen3 Lite: kinematics only (joint frames, axes, limits where the source gives them), no meshes.
+     Source: https://github.com/Kinovarobotics/ros_kortex (branch noetic-devel), kortex_description/arms/gen3_lite/6dof/urdf/GEN3-LITE.urdf, read on 2026-12-10; written by experiments/general6r/make_extra_robots.py -->
+<robot name="gen3_lite">
+  <link name="base_link"/>
+  <link name="link1"/>
+  <link name="link2"/>
+  <link name="link3"/>
+  <link name="link4"/>
+  <link name="link5"/>
+  <link name="link6"/>
+  <link name="tip"/>
+  <joint name="J0" type="revolute">
+    <parent link="base_link"/>
+    <child link="link1"/>
+    <origin xyz="0 0 0.12825" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.76" upper="2.76"/>
+  </joint>
+  <joint name="J1" type="revolute">
+    <parent link="link1"/>
+    <child link="link2"/>
+    <origin xyz="0 -0.03 0.115" rpy="1.5708 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.76" upper="2.76"/>
+  </joint>
+  <joint name="J2" type="revolute">
+    <parent link="link2"/>
+    <child link="link3"/>
+    <origin xyz="0 0.28 0" rpy="-3.1416 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.76" upper="2.76"/>
+  </joint>
+  <joint name="J3" type="revolute">
+    <parent link="link3"/>
+    <child link="link4"/>
+    <origin xyz="0 -0.14 0.02" rpy="1.5708 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.67" upper="2.67"/>
+  </joint>
+  <joint name="J4" type="revolute">
+    <parent link="link4"/>
+    <child link="link5"/>
+    <origin xyz="0.0285 0 0.105" rpy="0 1.5708 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.67" upper="2.67"/>
+  </joint>
+  <joint name="J5" type="revolute">
+    <parent link="link5"/>
+    <child link="link6"/>
+    <origin xyz="-0.105 0 0.0285" rpy="0 -1.5708 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.67" upper="2.67"/>
+  </joint>
+  <joint name="END_EFFECTOR" type="fixed">
+    <parent link="link6"/>
+    <child link="tip"/>
+    <origin xyz="0 0 0.13" rpy="0 0 0"/>
+  </joint>
+</robot>

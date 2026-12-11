@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unified, fast, and complete algebraic inverse kinematics for 6R manipulators</title>
+<meta name="description" content="A unified, fast, and complete algebraic inverse kinematics solver for 6R manipulators: paper, code in C++, Python and JavaScript, and interactive 3-D views of all solutions.">
+<link rel="stylesheet" href="assets/style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <h1>Unified, fast, and complete algebraic<br>inverse kinematics for 6R manipulators</h1>
+    <p class="authors">Weiwei Wan and Kensuke Harada</p>
+    <p class="venue">Graduate School of Engineering Science, The University of Osaka</p>
+    <nav class="buttons">
+      <a class="btn primary" href="ufc_ik.pdf">Paper (PDF)</a>
+      <a class="btn" href="https://github.com/wanweiwei07/ufc_ik">Code on GitHub</a>
+      <a class="btn" href="#viewer">3-D solutions</a>
+      <a class="btn" href="#cite">Cite</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+<section class="tldr">
+  <div class="card">
+    <div class="big">Unified</div>
+    <p>every 6R geometry by the same computation, with no classification of the robot and no derivation for each robot</p>
+  </div>
+  <div class="card">
+    <div class="big">Fast</div>
+    <p>all solutions in 23 &micro;s for general geometry and in 27&ndash;42 &micro;s for commercial six-axis arms, in C++</p>
+  </div>
+  <div class="card">
+    <div class="big">Complete</div>
+    <p>every solution of a multistart numerical reference is found on random, special, and commercial manipulators</p>
+  </div>
+</section>
+
+<section>
+  <figure class="wide">
+    <img src="img/fig_fr3.png" alt="A Franka Research 3 with each joint held in turn, and all IK solutions of each of the seven chains">
+    <figcaption>
+      A seven-axis arm with one joint held is a 6R manipulator, and each choice of the held joint gives a different one.
+      The panels show a Franka Research 3 with each joint held in turn. For one target pose, a single query of the
+      solver returns all IK solutions of each of the seven chains. Padlocks mark the held joint.
+    </figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Abstract</h2>
+  <p>
+    Computing all inverse kinematics (IK) solutions of a general six-revolute (6R) manipulator is a long-standing
+    problem. The elimination method of Raghavan and Roth solves it in principle, but it has seen limited use for
+    two reasons. Its matrices consist of long symbolic expressions that have to be derived, and they become
+    singular for the intersecting and parallel joint axes found in most practical robots. This paper overcomes
+    both obstacles. First, we show that the matrices need not be derived. Their entries are coefficients of
+    trigonometric polynomials and follow exactly from values of the forward kinematics at a few equally spaced
+    angles. Second, we merge two arrangements of the loop-closure equation that retain the same three joint
+    angles. Each arrangement yields six equations, and we show that together they provide <em>eight</em>
+    independent ones. When the angle of the <em>middle</em> retained joint is fixed, these equations form an
+    <span class="m">8\times8</span> linear system for the eight products of the sines and cosines of the other
+    two angles. No equation has to be created by multiplication, which is the step that fails in the classical
+    elimination. We show that the intersecting and parallel axes that cause this failure do not affect the merged
+    system. When a rank test rejects the retained joints, three other consecutive joints are retained. One
+    multiplication serves as a fallback, and we conjecture that the solver is then complete for every geometry.
+    The solver treats general and special geometry in the same way, requiring no classification of the robot, no
+    symbolic derivation, and no generated code. It can be applied to a new robot at once, including a seven-axis
+    arm with any joint held at any angle. A C++ implementation computes all solutions in 23&nbsp;&micro;s for
+    general geometry and 27&ndash;42&nbsp;&micro;s for commercial six-axis arms. In experiments on 2,000 random
+    manipulators, 1,375 manipulators with special geometry, and 15 commercial arms, it finds every solution of a
+    multistart numerical reference.
+  </p>
+</section>
+
+<section id="viewer">
+  <h2>All solutions in 3-D</h2>
+  <p class="lead">
+    Pick a robot and a target. The solutions are computed live in your browser by
+    <a href="ufc_ik/ufc_ik.js">ufc_ik.js</a>, the JavaScript implementation of the solver.
+    Each view shows one IK solution of the same target pose of the flange, which is drawn as a coordinate frame.
+    The solver returns every solution of the kinematic equations. The solutions that exceed a joint limit
+    or in which the robot collides with itself are shown last, dimmed and labelled.
+    Drag to rotate all views together, scroll to zoom, right-drag to pan.
+  </p>
+  <div class="controls">
+    <div class="row"><span class="lab">Robot</span><div id="robots" class="chips"></div></div>
+    <div class="row" id="heldRow"><span class="lab">Held joint</span><div id="groups" class="chips"></div></div>
+    <div class="row"><span class="lab">Target</span><div id="targets" class="chips"></div></div>
+  </div>
+  <p id="info" class="info">&nbsp;</p>
+  <div id="stage">
+    <canvas id="gl"></canvas>
+    <div id="grid"></div>
+    <div id="loading">Loading…</div>
+  </div>
+  <p id="legend" class="legend"></p>
+  <p class="note">
+    The first target places the flange in front of the robot with the tool pointing down.
+    &ldquo;Most solutions&rdquo; is the target with the most solutions among 2000 random ones (300 for each
+    held joint of a seven-axis arm). A random target is the forward kinematics of a random feasible joint vector.
+    For a seven-axis arm, one joint is held at an angle within its limits, and the solver returns all solutions of
+    the remaining six joints. When the elbow of an arm with a spherical shoulder and a spherical wrist is held,
+    every target has a continuum of solutions, and the solver reports the targets as degenerate.
+    The joint limits are those of the robot models. Self-collision is tested between the convex hulls of the
+    links, and neighbouring links are not tested.
+    The meshes are the vendors' visual models, drawn semi-transparent over the joint axes and links.
+  </p>
+</section>
+
+<section>
+  <h2>Method</h2>
+  <div class="split">
+    <figure>
+      <img src="img/fig_flow.png" alt="Flow of the solver" loading="lazy">
+      <figcaption>Flow of the solver (Figure 8 of the paper). The numbers in parentheses are equations of the paper.</figcaption>
+    </figure>
+    <div>
+      <ol class="steps">
+        <li><b>No symbolic derivation.</b> The matrices of the elimination hold coefficients of trigonometric
+            polynomials. Values of the forward kinematics at a few equally spaced angles give these coefficients
+            exactly, so nothing is derived for a robot.</li>
+        <li><b>Two arrangements.</b> The loop-closure equation is arranged in two ways that retain the same
+            three joint angles <span class="m">q_3</span>, <span class="m">q_4</span>, and
+            <span class="m">q_5</span>. Each arrangement yields six equations.</li>
+        <li><b>Eight equations.</b> Together, the two arrangements provide eight independent equations.</li>
+        <li><b>A linear system.</b> When the middle angle <span class="m">q_4</span> is fixed, the eight equations
+            form an <span class="m">8\times8</span> linear system for the eight products of the sines and cosines
+            of <span class="m">q_3</span> and <span class="m">q_5</span>. No equation is created by multiplication,
+            which is the step that fails in the classical elimination for intersecting and parallel axes.</li>
+        <li><b>Joint angles.</b> The angles <span class="m">q_4</span> follow from the merged system as
+            eigenvalues of a <span class="m">16\times16</span> matrix. For each of them, the system gives
+            <span class="m">q_3</span> and <span class="m">q_5</span>, and the remaining angles follow from these three.</li>
+        <li><b>Rank test and fallback.</b> A rank test decides for each target whether the retained joints can
+            be used. If not, three other consecutive joints are retained. If all six sets are rejected, a
+            fallback with one multiplication is used.</li>
+      </ol>
+    </div>
+  </div>
+  <div class="figrow">
+    <figure>
+      <img src="img/fig_overview.png" alt="Trigonometric polynomial method and overview of the solver" loading="lazy">
+      <figcaption>(a) The coefficients of a trigonometric polynomial follow from its values at equally spaced angles.
+        (b) Overview of the solver (Figure 2 of the paper).</figcaption>
+    </figure>
+    <figure>
+      <img src="img/fig_arrangements.png" alt="The two arrangements of the loop-closure equation" loading="lazy">
+      <figcaption>The two arrangements of the loop-closure equation, shown for a general 6R chain. Both retain
+        joints 3, 4, and 5 (Figure 5 of the paper).</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section>
+  <h2>Results</h2>
+  <figure class="wide">
+    <img src="img/fig_robots.png" alt="Manipulators of the experiments" loading="lazy">
+    <figcaption>
+      Manipulators of the experiments (Figure 10 of the paper). Set A has 2,000 random manipulators without special
+      geometry, set B has 1,375 manipulators with special geometry, and sets C and D have 15 commercial arms.
+    </figcaption>
+  </figure>
+  <div class="table-wrap">
+  <table class="results">
+    <thead><tr><th>Arm</th><th>Targets</th><th>Solutions per target</th><th>Solutions in the pool</th><th>Found</th><th>Median time (&micro;s)</th><th>99th percentile (&micro;s)</th></tr></thead>
+    <tbody>
+      <tr><td>ABB IRB 140</td><td>999</td><td>4&ndash;8</td><td>7,240</td><td>7,240</td><td>28.3</td><td>71.3</td></tr>
+      <tr><td>Kawasaki RS007L</td><td>1,000</td><td>8</td><td>8,000</td><td>8,000</td><td>41.6</td><td>51.7</td></tr>
+      <tr><td>UFACTORY Lite 6</td><td>999</td><td>8</td><td>7,992</td><td>7,992</td><td>40.9</td><td>52.5</td></tr>
+      <tr><td>Universal Robots UR3e</td><td>1,000</td><td>2&ndash;8</td><td>6,714</td><td>6,714</td><td>27.0</td><td>36.9</td></tr>
+      <tr><td>DENSO COBOTTA</td><td>999</td><td>2&ndash;12</td><td>7,456</td><td>7,456</td><td>30.5</td><td>45.5</td></tr>
+      <tr><td>FANUC CRX-5iA</td><td>2,999</td><td>4&ndash;16</td><td>24,432</td><td>24,432</td><td>30.6</td><td>59.0</td></tr>
+      <tr><td>Kinova JACO 2</td><td>1,000</td><td>2&ndash;12</td><td>6,770</td><td>6,770</td><td>31.7</td><td>49.2</td></tr>
+      <tr><td>Kinova Gen3 Lite</td><td>999</td><td>2&ndash;14</td><td>8,014</td><td>8,014</td><td>32.0</td><td>54.7</td></tr>
+      <tr class="sep"><td>Franka Research 3, one joint held</td><td>6,971</td><td>2&ndash;12</td><td>45,004</td><td>45,004</td><td>25.1&ndash;36.3</td><td>76.3</td></tr>
+      <tr><td>UFACTORY xArm 7, one joint held</td><td>6,975</td><td>2&ndash;12</td><td>45,364</td><td>45,364</td><td>27.2&ndash;46.6</td><td>72.9</td></tr>
+      <tr><td>KUKA LBR iiwa 14, one joint held</td><td>5,990</td><td>8</td><td>47,920</td><td>47,920</td><td>31.3&ndash;40.0</td><td>129.0</td></tr>
+      <tr><td>TianJi Marvin M6-S, one joint held</td><td>5,982</td><td>4&ndash;8</td><td>43,924</td><td>43,924</td><td>30.2&ndash;39.8</td><td>111.1</td></tr>
+      <tr><td>Kinova Gen3, one joint held</td><td>6,986</td><td>2&ndash;12</td><td>53,982</td><td>53,982</td><td>29.4&ndash;43.8</td><td>200.2</td></tr>
+      <tr><td>Flexiv Rizon 4, one joint held</td><td>6,998</td><td>2&ndash;14</td><td>43,650</td><td>43,650</td><td>25.7&ndash;30.4</td><td>54.9</td></tr>
+      <tr><td>Flexiv Rizon 10, one joint held</td><td>6,999</td><td>2&ndash;14</td><td>43,496</td><td>43,496</td><td>27.5&ndash;31.3</td><td>54.6</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">
+    The table repeats Table 7 of the paper. Only nondegenerate targets are counted. The pool consists of the
+    distinct valid solutions returned by all solvers of the comparison, which include a multistart numerical
+    reference on the first 2,270 targets. A row of a seven-axis arm is the total over its seven held joints,
+    with the range of the median times and the largest 99th percentile.
+    Times are for the C++ implementation on a single core of an Intel Core Ultra 9 285K processor, per query that
+    returns all solutions.
+    Set B1 covers the combinations of skew, intersecting, and parallel adjacent axes. On its 4,045 nondegenerate
+    targets, the solver finds all 19,380 reference solutions. The classical elimination finds 31% of them, and 87%
+    when the order of elimination is selected per robot.
+  </p>
+</section>
+
+<section id="code">
+  <h2>Code</h2>
+  <p>
+    The solver is implemented in C++, in Python, and in JavaScript, each in a single file, under the MIT License.
+    It reads DH parameters or a URDF file, holds the extra joints of a redundant arm at given angles, and returns
+    every solution with its angles in <span class="m">[-\pi,\pi)</span>. The Python implementation needs only
+    NumPy. The C++ implementation needs only the standard library. The JavaScript implementation has no
+    dependencies and computes the solutions on this page.
+  </p>
+<pre><code>import numpy as np
+from ufc_ik import UfcIK
+
+ik = UfcIK.from_urdf("robots/crx5ia.urdf")                # or UfcIK.from_dh(d, a, alpha)
+T = ik.fk(np.random.default_rng(0).uniform(-np.pi, np.pi, 6))
+Q = ik.ik(T)                                              # (n, 6): all solutions
+print(len(Q), ik.residual(Q, T).max())
+
+ik7 = UfcIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held</code></pre>
+<pre><code>// JavaScript (ES module, browser or Node)
+import { UfcIK } from './ufc_ik.js';
+
+const H = Math.PI / 2;
+const ik = UfcIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], alpha: [H, 0, -H, H, H, 0] });
+const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);
+const Q = ik.ik(T);                                       // array of 6-vectors
+// UfcIK.fromURDF(urdfText, { locked: { joint3: 0.4 } }) reads a URDF file's text</code></pre>
+  <table class="files">
+    <tbody>
+      <tr><td><a href="ufc_ik/ufc_ik.py">ufc_ik.py</a></td><td>Python implementation, one file, NumPy only</td></tr>
+      <tr><td><a href="ufc_ik/cpp/ufc_ik.cpp">cpp/ufc_ik.cpp</a></td><td>C++ implementation, one file, standard library only</td></tr>
+      <tr><td><a href="ufc_ik/ufc_ik_c.py">ufc_ik_c.py</a></td><td>Python wrapper of the compiled C++ implementation</td></tr>
+      <tr><td><a href="ufc_ik/ufc_ik.js">ufc_ik.js</a></td><td>JavaScript implementation, one file, no dependencies</td></tr>
+      <tr><td><a href="ufc_ik/example.py">example.py</a></td><td>A DH robot, a URDF robot, and a seven-axis arm with one joint held</td></tr>
+    </tbody>
+  </table>
+  <p><a class="btn primary" href="https://github.com/wanweiwei07/ufc_ik">Code on GitHub</a></p>
+</section>
+
+<section id="cite">
+  <h2>Citation</h2>
+<pre><code>@misc{wan2026ufcik,
+  author       = {Wan, Weiwei and Harada, Kensuke},
+  title        = {Unified, fast, and complete algebraic inverse kinematics for {6R} manipulators},
+  year         = {2026},
+  howpublished = {\url{https://github.com/wanweiwei07/ufc_ik}},
+  note         = {Preprint}
+}</code></pre>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <p>Code released under the MIT License. Robot meshes &copy; their respective vendors.</p>
+</footer>
+
+<script>
+document.querySelectorAll('.m').forEach(e => {
+  try { katex.render(e.textContent, e, { throwOnError: false }); } catch (_) {}
+});
+</script>
+<script src="assets/ufc_ik.page.js"></script>
+<script src="assets/feasible.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

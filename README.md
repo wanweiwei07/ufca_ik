@@ -1,0 +1,122 @@
+# ufc_ik
+
+Code, paper, and project page for *Unified, fast, and complete algebraic inverse kinematics for 6R manipulators*
+(Weiwei Wan and Kensuke Harada).
+
+The solver returns **all** inverse kinematics solutions of a six-revolute (6R) manipulator of **any** geometry.
+
+- **Unified.** Every 6R geometry is treated by the same computation, with no classification of the robot, no
+  symbolic derivation, and no generated code. A seven-axis arm is solved with one joint held at any angle.
+- **Fast.** The C++ implementation computes all solutions in 23 microseconds for general geometry and in 27 to 42
+  microseconds for commercial six-axis arms.
+- **Complete.** In experiments on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15
+  commercial arms, the solver finds every solution of a multistart numerical reference.
+
+Paper: [ufc_ik.pdf](ufc_ik.pdf)
+
+Project page with live 3-D views of all solutions: https://wanweiwei07.github.io/ufc_ik/
+
+## Quick start
+
+The solver has three implementations, each in a single file.
+
+Python (NumPy only):
+
+```python
+import numpy as np
+from ufc_ik import UfcIK
+
+ik = UfcIK.from_urdf("robots/crx5ia.urdf")                # or UfcIK.from_dh(d, a, alpha), UfcIK(B, [F1, ..., F6])
+T = ik.fk(np.random.default_rng(0).uniform(-np.pi, np.pi, 6))
+Q = ik.ik(T)                                              # (n, 6): all solutions, angles in [-pi, pi)
+print(len(Q), ik.residual(Q, T).max())
+
+ik7 = UfcIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held
+```
+
+Run `python example.py` in `ufc_ik/` for three complete examples.
+
+C++ (standard library only), called from Python through a small wrapper:
+
+```
+cd ufc_ik
+g++ -O3 -march=native -std=c++17 -shared -static -o cpp/ufc_ik.dll cpp/ufc_ik.cpp          # Windows (MinGW)
+g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufc_ik.so cpp/ufc_ik.cpp          # Linux, macOS
+```
+
+```python
+from ufc_ik_c import UfcIKC
+ik = UfcIKC.from_urdf("robots/ur3e.urdf")
+Q = ik.ik(T)
+```
+
+The C interface is listed at the top of `cpp/ufc_ik.cpp` (`ufcik_init`, `ufcik_solve`, `ufcik_solve_batch`).
+
+JavaScript (ES module, browser or Node, no dependencies):
+
+```js
+import { UfcIK } from './ufc_ik.js';
+
+const H = Math.PI / 2;
+const ik = UfcIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], alpha: [H, 0, -H, H, H, 0] });
+const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);
+const Q = ik.ik(T);                                       // array of 6-vectors
+```
+
+## Files
+
+| Path | Content |
+|---|---|
+| `ufc_ik/ufc_ik.py` | Python implementation (class `UfcIK`) |
+| `ufc_ik/cpp/ufc_ik.cpp` | C++ implementation, no dependencies beyond the standard library |
+| `ufc_ik/ufc_ik_c.py` | Python wrapper of the compiled C++ implementation (class `UfcIKC`) |
+| `ufc_ik/ufc_ik.js` | JavaScript implementation (class `UfcIK`) |
+| `ufc_ik/example.py` | A DH robot, a URDF robot, and a seven-axis arm with one joint held |
+| `ufc_ik/robots/` | Kinematics-only URDF files of the commercial arms of the experiments |
+| `ufc_ik.pdf` | The paper |
+| `index.html`, `assets/`, `data/`, `img/` | The project page |
+
+## Conventions
+
+- Forward kinematics: `T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6`, each joint turning about the z axis of its frame.
+- `from_dh(d, a, alpha, theta0=None, modified=False, locked=None, base=None, tool=None)` takes standard DH
+  parameters (`A_i = Rz(q_i + theta0_i) Tz(d_i) Tx(a_i) Rx(alpha_i)`) or modified DH parameters (Craig).
+- `from_urdf(path, base_link=None, tip_link=None, locked=None)` reads the chain from `base_link` to `tip_link`.
+  Fixed joints are merged. Revolute joints beyond six are held with `locked={joint name or index: angle}`.
+- `ik(T, info=None)` returns an `(n, 6)` array. Joint limits are not applied.
+- If a dictionary is passed as `info`, it receives `regular`, `kept`, `path`, and `roots_q4`. The entry `regular`
+  is `False` when the solver reports the target as degenerate, for example when the target has a continuum of
+  solutions. The entry `kept` is the index `k` of the set of retained joints that was used, which are the joints
+  `k+3`, `k+4`, and `k+5` of the chain, counted cyclically. The entry `path` is 16 for the merged system and 24
+  for the fallback.
+
+## Method in brief
+
+1. The matrices of the elimination hold coefficients of trigonometric polynomials. Values of the forward kinematics
+   at a few equally spaced angles give these coefficients exactly, so nothing is derived symbolically.
+2. The loop-closure equation is arranged in two ways that retain the same three joint angles. Each arrangement
+   yields six equations, and together they provide eight independent ones.
+3. When the angle of the middle retained joint is fixed, the eight equations form an 8x8 linear system for the
+   eight products of the sines and cosines of the other two angles. No equation is created by multiplication,
+   which is the step that fails in the classical elimination for intersecting and parallel axes.
+4. A rank test decides for each target whether the retained joints can be used. If not, three other consecutive
+   joints are retained. If all six sets are rejected, a fallback with one multiplication is used.
+
+Targets with a continuum of solutions are outside the scope of the solver, and it does not enumerate them.
+
+## Citation
+
+```bibtex
+@misc{wan2026ufcik,
+  author       = {Wan, Weiwei and Harada, Kensuke},
+  title        = {Unified, fast, and complete algebraic inverse kinematics for {6R} manipulators},
+  year         = {2026},
+  howpublished = {\url{https://github.com/wanweiwei07/ufc_ik}},
+  note         = {Preprint}
+}
+```
+
+## License
+
+The code is released under the MIT License. Robot meshes in `data/` are the vendors' visual models and remain the
+property of their respective vendors.
