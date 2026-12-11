@@ -1,9 +1,9 @@
-// ufc_ik: all inverse kinematics solutions of a general 6R manipulator.  JavaScript version of the
-// optimized implementation (cpp/ufc_ik.cpp), step by step, with no dependencies (ES module, browser or Node).
+// ufca_ik: all inverse kinematics solutions of a general 6R manipulator.  JavaScript version of the
+// optimized implementation (cpp/ufca_ik.cpp), step by step, with no dependencies (ES module, browser or Node).
 //
 //   FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6, each joint turning about the z axis of its frame.
 //
-//   const ik = UfcIK.fromDH({ d, a, alpha });         // or UfcIK.fromURDF(text), new UfcIK(B, Fs)
+//   const ik = UfcaIK.fromDH({ d, a, alpha });         // or UfcaIK.fromURDF(text), new UfcaIK(B, Fs)
 //   const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);   // 4x4 as nested arrays
 //   const Q = ik.ik(T);                                   // all solutions, angles in [-pi, pi)
 //
@@ -49,7 +49,7 @@ const PC = Float64Array.of(1, 0, 0, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0, 0.5);    // (1
 const PS = Float64Array.of(0, 1, 0, 0, 0, -0.5, 0, 0.5, 0.5, 0, -0.5, 0);  // (1, cos q, sin q) sin(q/2)
 
 // fixed generic matrices for the combinations of rows, and the angles of the three targets on which the sets of
-// retained joints are tested (xorshift, the same numbers as in cpp/ufc_ik.cpp)
+// retained joints are tested (xorshift, the same numbers as in cpp/ufca_ik.cpp)
 const GEN = f64(35 * MAXR), SELQ = f64(18);
 {
   let st = 88172645463325252n;
@@ -856,7 +856,7 @@ function chainToBF(elems, locked) {
       G.push(frameOnAxis([tf[3], tf[7], tf[11]], R)); names.push(e.name);
     }
   }
-  if (G.length !== 6) throw new Error(`UfcIK needs exactly 6 free revolute joints, got ${G.length} (hold the extra joints with locked)`);
+  if (G.length !== 6) throw new Error(`UfcaIK needs exactly 6 free revolute joints, got ${G.length} (hold the extra joints with locked)`);
   const Fs = [0, 1, 2, 3, 4].map(i => mul4(inv4(G[i]), G[i + 1])).concat([mul4(inv4(G[5]), tf)]);
   return { B: G[0], Fs, names };
 }
@@ -902,15 +902,15 @@ function parseURDF(text, baseLink, tipLink) {
 // ---------------------------------------------------------------- the solver
 const I4 = eye4(), _Qout = f64(MAXOUT * 6);
 
-export class UfcIK {
+export class UfcaIK {
   // All IK solutions of a 6R chain  FK(q) = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6.
-  // Build it with UfcIK.fromDH, UfcIK.fromURDF, UfcIK.fromElements, or from B and F1..F6
+  // Build it with UfcaIK.fromDH, UfcaIK.fromURDF, UfcaIK.fromElements, or from B and F1..F6
   // (4x4 rigid transforms as nested arrays or 16 numbers, row-major).  The constructor prepares the robot:
   // the left sides that do not depend on the target, and the sets of retained joints (this.triples).
   constructor(B, Fs, { tol = 1e-8, jointNames = null } = {}) {
     this.B = toM4(B);
     this.Fs = Fs.map(toM4);
-    if (this.Fs.length !== 6) throw new Error('UfcIK needs F1..F6');
+    if (this.Fs.length !== 6) throw new Error('UfcaIK needs F1..F6');
     this.Fi = this.Fs.map(inv4);
     this.tol = tol;
     this.jointNames = jointNames;
@@ -950,19 +950,19 @@ export class UfcIK {
         { type: 'fixed', tf: mul4s(rz(theta0[i]), translation(0, 0, d[i]), translation(a[i]), rotation([1, 0, 0], alpha[i])) });
     }
     if (tool) elems.push({ type: 'fixed', tf: toM4(tool) });
-    return UfcIK.fromElements(elems, locked, opts);
+    return UfcaIK.fromElements(elems, locked, opts);
   }
 
   static fromURDF(text, { baseLink = null, tipLink = null, locked = null } = {}, opts = {}) {
     // text of a URDF file; the chain from baseLink to tipLink (default: the root and the single leaf)
-    return UfcIK.fromElements(parseURDF(text, baseLink, tipLink), locked, opts);
+    return UfcaIK.fromElements(parseURDF(text, baseLink, tipLink), locked, opts);
   }
 
   static fromElements(elems, locked = null, opts = {}) {
     // a serial chain as {type: 'fixed', tf: 4x4} / {type: 'rev', axis: [x, y, z], name} elements;
     // locked = {joint name or index among the revolute joints: angle}
     const { B, Fs, names } = chainToBF(elems, locked);
-    return new UfcIK(B, Fs, { jointNames: names, ...opts });
+    return new UfcaIK(B, Fs, { jointNames: names, ...opts });
   }
 
   fk(q) {

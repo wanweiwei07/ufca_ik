@@ -1,4 +1,4 @@
-"""Minimal use of ufc_ik: a robot from DH parameters, one from a URDF file, and a 7-axis arm with
+"""Minimal use of ufca_ik: a robot from DH parameters, one from a URDF file, and a 7-axis arm with
 one joint held.  Each time: random joint angles -> FK -> all IK solutions.
 
     python example.py
@@ -7,7 +7,7 @@ import os
 
 import numpy as np
 
-from ufc_ik import UfcIK
+from ufca_ik import UfcaIK
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 np.set_printoptions(precision=4, suppress=True)
@@ -29,11 +29,11 @@ rng = np.random.default_rng(1)
 #    This is the manipulator of Weiss, which has up to 16 solutions.
 H = np.pi / 2
 show("Weiss manipulator (DH)",
-     UfcIK.from_dh(d=[0, 0, 0, 0.5, 0, 0], a=[0, 0.6, 0, 0, 0.13, 0], alpha=[H, 0, -H, H, H, 0]), rng)
+     UfcaIK.from_dh(d=[0, 0, 0, 0.5, 0, 0], a=[0, 0.6, 0, 0, 0.13, 0], alpha=[H, 0, -H, H, H, 0]), rng)
 
 # 2. Universal Robots UR3e from a URDF file (base_link -> flange)
-show("UR3e (URDF)", UfcIK.from_urdf(os.path.join(HERE, "robots", "ur3e.urdf")), rng)
+show("UR3e (URDF)", UfcaIK.from_urdf(os.path.join(HERE, "robots", "ur3e.urdf")), rng)
 
 # 3. Franka Research 3 (7 axes) with joint 3 held at 0.4 rad: the remaining 6R chain
 show("FR3, joint3 held (URDF)",
-     UfcIK.from_urdf(os.path.join(HERE, "robots", "fr3.urdf"), locked={"joint3": 0.4}), rng)
+     UfcaIK.from_urdf(os.path.join(HERE, "robots", "fr3.urdf"), locked={"joint3": 0.4}), rng)

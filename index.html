@@ -23,8 +23,8 @@
     <p class="authors"><a href="https://wanweiwei07.github.io/">Weiwei Wan</a> and <a href="http://www.hlab.sys.es.osaka-u.ac.jp/people/harada/">Kensuke Harada</a></p>
     <p class="venue">Graduate School of Engineering Science, The University of Osaka</p>
     <nav class="buttons">
-      <a class="btn primary" href="ufc_ik.pdf">Paper (PDF)</a>
-      <a class="btn" href="https://github.com/wanweiwei07/ufc_ik">Code on GitHub</a>
+      <a class="btn primary" href="ufca_ik.pdf">Paper (PDF)</a>
+      <a class="btn" href="https://github.com/wanweiwei07/ufca_ik">Code on GitHub</a>
       <a class="btn" href="#viewer">3-D solutions</a>
       <a class="btn" href="#cite">Cite</a>
     </nav>
@@ -89,7 +89,7 @@
   <h2>All solutions in 3-D</h2>
   <p class="lead">
     Pick a robot and a target. The solutions are computed live in your browser by
-    <a href="ufc_ik/ufc_ik.js">ufc_ik.js</a>, the JavaScript implementation of the solver.
+    <a href="ufca_ik/ufca_ik.js">ufca_ik.js</a>, the JavaScript implementation of the solver.
     Each view shows one IK solution of the same target pose of the flange, which is drawn as a coordinate frame.
     The solver returns every solution of the kinematic equations. The solutions that exceed a joint limit
     or in which the robot collides with itself are shown last, dimmed and labelled.
@@ -216,32 +216,32 @@
     implementation has no dependencies and computes the solutions on this page.
   </p>
 <pre><code>import numpy as np
-from ufc_ik import UfcIK
+from ufca_ik import UfcaIK
 
-ik = UfcIK.from_urdf("robots/crx5ia.urdf")                # or UfcIK.from_dh(d, a, alpha)
+ik = UfcaIK.from_urdf("robots/crx5ia.urdf")                # or UfcaIK.from_dh(d, a, alpha)
 T = ik.fk(np.random.default_rng(0).uniform(-np.pi, np.pi, 6))
 Q = ik.ik(T)                                              # (n, 6): all solutions
 print(len(Q), ik.residual(Q, T).max())
 
-ik7 = UfcIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held</code></pre>
+ik7 = UfcaIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held</code></pre>
 <pre><code>// JavaScript (ES module, browser or Node)
-import { UfcIK } from './ufc_ik.js';
+import { UfcaIK } from './ufca_ik.js';
 
 const H = Math.PI / 2;
-const ik = UfcIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], alpha: [H, 0, -H, H, H, 0] });
+const ik = UfcaIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], alpha: [H, 0, -H, H, H, 0] });
 const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);
 const Q = ik.ik(T);                                       // array of 6-vectors
-// UfcIK.fromURDF(urdfText, { locked: { joint3: 0.4 } }) reads a URDF file's text</code></pre>
+// UfcaIK.fromURDF(urdfText, { locked: { joint3: 0.4 } }) reads a URDF file's text</code></pre>
   <table class="files">
     <tbody>
-      <tr><td><a href="ufc_ik/ufc_ik.py">ufc_ik.py</a></td><td>Python implementation, one file, NumPy only</td></tr>
-      <tr><td><a href="ufc_ik/cpp/ufc_ik.cpp">cpp/ufc_ik.cpp</a></td><td>C++ implementation, one file, standard library only</td></tr>
-      <tr><td><a href="ufc_ik/ufc_ik_c.py">ufc_ik_c.py</a></td><td>Python wrapper of the compiled C++ implementation</td></tr>
-      <tr><td><a href="ufc_ik/ufc_ik.js">ufc_ik.js</a></td><td>JavaScript implementation, one file, no dependencies</td></tr>
-      <tr><td><a href="ufc_ik/example.py">example.py</a></td><td>A DH robot, a URDF robot, and a seven-axis arm with one joint held</td></tr>
+      <tr><td><a href="ufca_ik/ufca_ik.py">ufca_ik.py</a></td><td>Python implementation, one file, NumPy only</td></tr>
+      <tr><td><a href="ufca_ik/cpp/ufca_ik.cpp">cpp/ufca_ik.cpp</a></td><td>C++ implementation, one file, standard library only</td></tr>
+      <tr><td><a href="ufca_ik/ufca_ik_c.py">ufca_ik_c.py</a></td><td>Python wrapper of the compiled C++ implementation</td></tr>
+      <tr><td><a href="ufca_ik/ufca_ik.js">ufca_ik.js</a></td><td>JavaScript implementation, one file, no dependencies</td></tr>
+      <tr><td><a href="ufca_ik/example.py">example.py</a></td><td>A DH robot, a URDF robot, and a seven-axis arm with one joint held</td></tr>
     </tbody>
   </table>
-  <p><a class="btn primary" href="https://github.com/wanweiwei07/ufc_ik">Code on GitHub</a></p>
+  <p><a class="btn primary" href="https://github.com/wanweiwei07/ufca_ik">Code on GitHub</a></p>
 </section>
 
 <section id="cite">
@@ -250,12 +250,12 @@ const Q = ik.ik(T);                                       // array of 6-vectors
     W. Wan and K. Harada, &ldquo;Unified, fast, and complete algebraic inverse kinematics for 6R manipulators,&rdquo;
     preprint, 2026.
   </p>
-  <p><a class="btn primary" href="ufc_ik.pdf" download>Download the paper (PDF)</a></p>
-<pre><code>@misc{wan2026ufcik,
+  <p><a class="btn primary" href="ufca_ik.pdf" download>Download the paper (PDF)</a></p>
+<pre><code>@misc{wan2026ufcaik,
   author       = {Wan, Weiwei and Harada, Kensuke},
   title        = {Unified, fast, and complete algebraic inverse kinematics for {6R} manipulators},
   year         = {2026},
-  howpublished = {\url{https://github.com/wanweiwei07/ufc_ik}},
+  howpublished = {\url{https://github.com/wanweiwei07/ufca_ik}},
   note         = {Preprint}
 }</code></pre>
 </section>
@@ -271,7 +271,7 @@ document.querySelectorAll('.m').forEach(e => {
   try { katex.render(e.textContent, e, { throwOnError: false }); } catch (_) {}
 });
 </script>
-<script src="assets/ufc_ik.page.js"></script>
+<script src="assets/ufca_ik.page.js"></script>
 <script src="assets/feasible.js"></script>
 <script src="assets/app.js"></script>
 </body>

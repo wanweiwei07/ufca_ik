@@ -1,4 +1,4 @@
-# ufc_ik
+# ufca_ik
 
 Code, paper, and project page for *Unified, fast, and complete algebraic inverse kinematics for 6R manipulators*
 (Weiwei Wan and Kensuke Harada).
@@ -13,9 +13,9 @@ The solver returns **all** inverse kinematics solutions of a six-revolute (6R) m
 - **Complete.** In experiments on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15
   commercial arms, the solver finds every solution of a multistart numerical reference.
 
-Paper: [ufc_ik.pdf](ufc_ik.pdf)
+Paper: [ufca_ik.pdf](ufca_ik.pdf)
 
-Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufc_ik/
+Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufca_ik/
 
 ## Quick start
 
@@ -25,41 +25,41 @@ Python (NumPy only):
 
 ```python
 import numpy as np
-from ufc_ik import UfcIK
+from ufca_ik import UfcaIK
 
-ik = UfcIK.from_urdf("robots/crx5ia.urdf")                # or UfcIK.from_dh(d, a, alpha), UfcIK(B, [F1, ..., F6])
+ik = UfcaIK.from_urdf("robots/crx5ia.urdf")                # or UfcaIK.from_dh(d, a, alpha), UfcaIK(B, [F1, ..., F6])
 T = ik.fk(np.random.default_rng(0).uniform(-np.pi, np.pi, 6))
 Q = ik.ik(T)                                              # (n, 6): all solutions, angles in [-pi, pi)
 print(len(Q), ik.residual(Q, T).max())
 
-ik7 = UfcIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held
+ik7 = UfcaIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held
 ```
 
-Run `python example.py` in `ufc_ik/` for three complete examples.
+Run `python example.py` in `ufca_ik/` for three complete examples.
 
 C++ (standard library only), called from Python through a small wrapper:
 
 ```
-cd ufc_ik
-g++ -O3 -march=native -std=c++17 -shared -static -o cpp/ufc_ik.dll cpp/ufc_ik.cpp          # Windows (MinGW)
-g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufc_ik.so cpp/ufc_ik.cpp          # Linux, macOS
+cd ufca_ik
+g++ -O3 -march=native -std=c++17 -shared -static -o cpp/ufca_ik.dll cpp/ufca_ik.cpp          # Windows (MinGW)
+g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufca_ik.so cpp/ufca_ik.cpp          # Linux, macOS
 ```
 
 ```python
-from ufc_ik_c import UfcIKC
-ik = UfcIKC.from_urdf("robots/ur3e.urdf")
+from ufca_ik_c import UfcaIKC
+ik = UfcaIKC.from_urdf("robots/ur3e.urdf")
 Q = ik.ik(T)
 ```
 
-The C interface is listed at the top of `cpp/ufc_ik.cpp` (`ufcik_init`, `ufcik_solve`, `ufcik_solve_batch`).
+The C interface is listed at the top of `cpp/ufca_ik.cpp` (`ufcaik_init`, `ufcaik_solve`, `ufcaik_solve_batch`).
 
 JavaScript (ES module, browser or Node, no dependencies):
 
 ```js
-import { UfcIK } from './ufc_ik.js';
+import { UfcaIK } from './ufca_ik.js';
 
 const H = Math.PI / 2;
-const ik = UfcIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], alpha: [H, 0, -H, H, H, 0] });
+const ik = UfcaIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], alpha: [H, 0, -H, H, H, 0] });
 const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);
 const Q = ik.ik(T);                                       // array of 6-vectors
 ```
@@ -68,13 +68,13 @@ const Q = ik.ik(T);                                       // array of 6-vectors
 
 | Path | Content |
 |---|---|
-| `ufc_ik/ufc_ik.py` | Python implementation (class `UfcIK`) |
-| `ufc_ik/cpp/ufc_ik.cpp` | C++ implementation, no dependencies beyond the standard library |
-| `ufc_ik/ufc_ik_c.py` | Python wrapper of the compiled C++ implementation (class `UfcIKC`) |
-| `ufc_ik/ufc_ik.js` | JavaScript implementation (class `UfcIK`) |
-| `ufc_ik/example.py` | A DH robot, a URDF robot, and a seven-axis arm with one joint held |
-| `ufc_ik/robots/` | Kinematics-only URDF files of commercial arms used in the experiments |
-| `ufc_ik.pdf` | The paper |
+| `ufca_ik/ufca_ik.py` | Python implementation (class `UfcaIK`) |
+| `ufca_ik/cpp/ufca_ik.cpp` | C++ implementation, no dependencies beyond the standard library |
+| `ufca_ik/ufca_ik_c.py` | Python wrapper of the compiled C++ implementation (class `UfcaIKC`) |
+| `ufca_ik/ufca_ik.js` | JavaScript implementation (class `UfcaIK`) |
+| `ufca_ik/example.py` | A DH robot, a URDF robot, and a seven-axis arm with one joint held |
+| `ufca_ik/robots/` | Kinematics-only URDF files of commercial arms used in the experiments |
+| `ufca_ik.pdf` | The paper |
 | `index.html`, `assets/`, `data/`, `img/` | The project page |
 
 ## Conventions
@@ -108,17 +108,17 @@ Targets with a continuum of solutions are outside the scope of the solver, and i
 ## Citation
 
 ```bibtex
-@misc{wan2026ufcik,
+@misc{wan2026ufcaik,
   author       = {Wan, Weiwei and Harada, Kensuke},
   title        = {Unified, fast, and complete algebraic inverse kinematics for {6R} manipulators},
   year         = {2026},
-  howpublished = {\url{https://github.com/wanweiwei07/ufc_ik}},
+  howpublished = {\url{https://github.com/wanweiwei07/ufca_ik}},
   note         = {Preprint}
 }
 ```
 
 ## License
 
-The code is released under the MIT License. The paper (`ufc_ik.pdf`) is not covered by the MIT License. It is
+The code is released under the MIT License. The paper (`ufca_ik.pdf`) is not covered by the MIT License. It is
 copyright of its authors, and all rights are reserved. Robot meshes in `data/` are the vendors' visual models and
 remain the property of their respective vendors.

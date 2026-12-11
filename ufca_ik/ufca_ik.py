@@ -1,4 +1,4 @@
-"""ufc_ik: unified, fast, and complete algebraic inverse kinematics for 6R manipulators.
+"""ufca_ik: unified, fast, and complete algebraic inverse kinematics for 6R manipulators.
 
 All inverse kinematics solutions of a 6R manipulator of any geometry.
 
@@ -8,7 +8,7 @@ its transforms.  Arms with more than six revolute joints are solved with the ext
 
     FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6, each joint turning about the z axis of its frame.
 
-    ik = UfcIK.from_dh(d, a, alpha)          # or UfcIK.from_urdf(path), UfcIK(B, [F1, ..., F6])
+    ik = UfcaIK.from_dh(d, a, alpha)          # or UfcaIK.from_urdf(path), UfcaIK(B, [F1, ..., F6])
     Q = ik.ik(T)                                 # (n, 6): all solutions for the 4x4 target pose T
 
 Outline
@@ -45,7 +45,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-__all__ = ["UfcIK", "rotation"]
+__all__ = ["UfcaIK", "rotation"]
 
 
 # ---------------------------------------------------------------- transforms, forward kinematics, chain descriptions
@@ -185,7 +185,7 @@ def _chain_to_BF(elems, locked):
             G.append(_frame_on_axis(tf[:3, 3].copy(), tf[:3, :3] @ np.asarray(ax, float)))
             names.append(name)
     if len(G) != 6:
-        raise ValueError(f"UfcIK needs exactly 6 free revolute joints, got {len(G)} "
+        raise ValueError(f"UfcaIK needs exactly 6 free revolute joints, got {len(G)} "
                          "(hold the extra joints with locked={index or name: angle})")
     Fs = [np.linalg.inv(G[i]) @ G[i + 1] for i in range(5)] + [np.linalg.inv(G[5]) @ tf]
     return G[0], Fs, names
@@ -306,7 +306,7 @@ def _left_B(Gi):
     return np.einsum('xa,yb,zc,abck->xyzk', _D3, _D3, _D3, L)
 
 
-class UfcIK:
+class UfcaIK:
     def __init__(self, B, Fs, tol=1e-8, kept=None, seed=0):
         """kept: None (choose automatically) or the index k of a kept triple, joints (k+3, k+4, k+5) counted cyclically"""
         self.B, self.Fs, self.tol = np.asarray(B, float), [np.asarray(F, float) for F in Fs], tol

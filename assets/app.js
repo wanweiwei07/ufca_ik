@@ -3,12 +3,12 @@
 // A classic script, not a module: the page also has to work when it is opened from a file or served
 // in a sandbox with an opaque origin, where local module scripts and fetch() are refused.
 // three.js comes by dynamic import from the CDN, which allows any origin; the solver
-// (assets/ufc_ik.page.js), the feasibility test (assets/feasible.js) and the data (data/*.js)
+// (assets/ufca_ik.page.js), the feasibility test (assets/feasible.js) and the data (data/*.js)
 // come by <script> tags.
 (async () => {
 const THREE = await import('three');
 const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
-const { UfcIK, Feasible } = window;
+const { UfcaIK, Feasible } = window;
 
 const $ = id => document.getElementById(id);
 const stage = $('stage'), grid = $('grid'), canvas = $('gl'), info = $('info'), loading = $('loading');
@@ -69,8 +69,8 @@ function loadScript(src) {
 }
 
 async function loadData(key) {
-  if (!(window.UFC_IK_DATA && key in window.UFC_IK_DATA)) await loadScript(`data/${key}.js`);
-  return window.UFC_IK_DATA[key];
+  if (!(window.UFCA_IK_DATA && key in window.UFCA_IK_DATA)) await loadScript(`data/${key}.js`);
+  return window.UFCA_IK_DATA[key];
 }
 
 async function loadRobot(key) {
@@ -276,7 +276,7 @@ function columns(n) {
   return window.innerWidth <= 820 ? 'repeat(2, 1fr)' : `repeat(${n <= 2 ? 2 : n <= 9 && n % 3 === 0 ? 3 : 4}, 1fr)`;
 }
 
-// ------------------------------------------------------------------ live solving (ufc_ik.js)
+// ------------------------------------------------------------------ live solving (ufca_ik.js)
 function solverFor(meta, g) {
   // the solver of the same joint chain as the meshes, prepared in the browser (the sets of retained
   // joints are tested here, once per robot)
@@ -288,7 +288,7 @@ function solverFor(meta, g) {
     elems.push({ type: 'fixed', tf: L.tf0 }, { type: 'rev', axis: L.axis, name: L.q });
   }
   const t0 = performance.now();
-  const ik = UfcIK.fromElements(elems, g.held === undefined ? null : { [g.held]: g.held_angle });
+  const ik = UfcaIK.fromElements(elems, g.held === undefined ? null : { [g.held]: g.held_angle });
   const base = new Array(meta.n_q).fill(0);
   if (g.held !== undefined) base[g.held] = g.held_angle;
   return { ik, base, buildMs: performance.now() - t0 };

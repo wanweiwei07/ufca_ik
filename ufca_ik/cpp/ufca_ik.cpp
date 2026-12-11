@@ -1,14 +1,14 @@
-// ufc_ik in C++: all inverse kinematics solutions of a general 6R manipulator (merged-route formulation).
-// Mirrors ufc_ik.py step by step; real arithmetic only; no dependencies beyond the C++ standard library.
+// ufca_ik in C++: all inverse kinematics solutions of a general 6R manipulator (merged-route formulation).
+// Mirrors ufca_ik.py step by step; real arithmetic only; no dependencies beyond the C++ standard library.
 //
 //   FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6        4x4 matrices, row-major double[16]
 //
-//   ufcik_init(B, Fs, robot)                 once per robot (left sides of the two write-ups, choice of the kept joints)
-//   ufcik_solve(robot, T, Q, info)           all solutions for one target; returns their number, Q[i*6 + j]
-//   ufcik_bench(robot, Ts, n, reps, nsol)    seconds for reps * n solves (timed inside)
-//   ufcik_solve_batch(robot, Ts, n, Q, cnt, nthreads)   many targets on several threads
+//   ufcaik_init(B, Fs, robot)                 once per robot (left sides of the two write-ups, choice of the kept joints)
+//   ufcaik_solve(robot, T, Q, info)           all solutions for one target; returns their number, Q[i*6 + j]
+//   ufcaik_bench(robot, Ts, n, reps, nsol)    seconds for reps * n solves (timed inside)
+//   ufcaik_solve_batch(robot, Ts, n, Q, cnt, nthreads)   many targets on several threads
 //
-// Build (MinGW):  g++ -O3 -march=native -shared -static -o ufc_ik.dll ufc_ik.cpp
+// Build (MinGW):  g++ -O3 -march=native -shared -static -o ufca_ik.dll ufca_ik.cpp
 #include <cmath>
 #include <cstring>
 #include <chrono>
@@ -227,7 +227,7 @@ double lu_solve(double* a, int n, double* b, int nb) {
 
 // a^-1 b for nb right-hand sides and the 1-norm condition number of a.  b must have nb + n columns, the last n holding the
 // identity on entry (they return a^-1).  The condition number decides which reference angle is used, as cond() does in
-// ufc_ik.py (there in the 2-norm; the two differ by at most a factor n).
+// ufca_ik.py (there in the 2-norm; the two differ by at most a factor n).
 double solve_cond(double* a, int n, double* b, int nb) {
     double anorm = 0, inorm = 0; const int w = nb + n;
     for (int j = 0; j < n; j++) { double c = 0; for (int i = 0; i < n; i++) c += std::fabs(a[i * n + j]); anorm = std::max(anorm, c); }
@@ -717,9 +717,9 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info) {
 }
 }  // namespace
 
-API int ufcik_robot_size() { return (int)sizeof(Robot); }
+API int ufcaik_robot_size() { return (int)sizeof(Robot); }
 
-API void ufcik_init(const double* B, const double* Fs, void* robot) {
+API void ufcaik_init(const double* B, const double* Fs, void* robot) {
     Robot& rb = *(Robot*)robot; std::memcpy(rb.B, B, sizeof rb.B); inv_rigid(B, rb.Bi); rb.tol = 1e-8;
     for (int i = 0; i < 6; i++) { std::memcpy(rb.F[i], Fs + 16 * i, sizeof rb.F[i]); inv_rigid(rb.F[i], rb.Fi[i]); }
     for (int a = 0; a < 3; a++) { rb.CG[a] = std::cos(2 * PI * a / 3); rb.SG[a] = std::sin(2 * PI * a / 3); rb.D3[a] = 1.0 / 3; rb.D3[3 + a] = 2 * rb.CG[a] / 3; rb.D3[6 + a] = 2 * rb.SG[a] / 3; }
@@ -748,9 +748,9 @@ API void ufcik_init(const double* B, const double* Fs, void* robot) {
     }
 }
 
-API int ufcik_solve(const void* robot, const double* T, double* Q, int* info) { return solve(*(const Robot*)robot, T, Q, info); }
+API int ufcaik_solve(const void* robot, const double* T, double* Q, int* info) { return solve(*(const Robot*)robot, T, Q, info); }
 
-API double ufcik_bench(const void* robot, const double* Ts, int n, int reps, long long* nsol) {
+API double ufcaik_bench(const void* robot, const double* Ts, int n, int reps, long long* nsol) {
     const Robot& rb = *(const Robot*)robot; double Q[32 * 6]; long long tot = 0;
     auto t0 = std::chrono::steady_clock::now();
     for (int r = 0; r < reps; r++) for (int i = 0; i < n; i++) tot += solve(rb, Ts + 16 * i, Q, nullptr);
@@ -760,7 +760,7 @@ API double ufcik_bench(const void* robot, const double* Ts, int n, int reps, lon
 }
 
 // n targets on nthreads threads: Q[i*32*6 ...] and cnt[i] per target; returns the seconds spent
-API double ufcik_solve_batch(const void* robot, const double* Ts, int n, double* Q, int* cnt, int nthreads) {
+API double ufcaik_solve_batch(const void* robot, const double* Ts, int n, double* Q, int* cnt, int nthreads) {
     const Robot& rb = *(const Robot*)robot; auto t0 = std::chrono::steady_clock::now();
     auto work = [&](int a, int b) { for (int i = a; i < b; i++) cnt[i] = solve(rb, Ts + 16 * i, Q + (size_t)i * 32 * 6, nullptr); };
     if (nthreads <= 1) work(0, n);
@@ -772,12 +772,12 @@ API double ufcik_solve_batch(const void* robot, const double* Ts, int n, double*
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
-API void ufcik_set_stage(int s) { g_stage = s; }
-API void ufcik_set_fast(int f) { g_fast = f; }
-API void ufcik_set_path(int p) { g_path = p; }
-API void ufcik_set_kept(int k) { g_kept = k; }
-API int ufcik_triples(const void* robot, int* ks) { const Robot& rb = *(const Robot*)robot; for (int i = 0; i < rb.nk; i++) ks[i] = rb.ks[i]; return rb.nk; }
+API void ufcaik_set_stage(int s) { g_stage = s; }
+API void ufcaik_set_fast(int f) { g_fast = f; }
+API void ufcaik_set_path(int p) { g_path = p; }
+API void ufcaik_set_kept(int k) { g_kept = k; }
+API int ufcaik_triples(const void* robot, int* ks) { const Robot& rb = *(const Robot*)robot; for (int i = 0; i < rb.nk; i++) ks[i] = rb.ks[i]; return rb.nk; }
 
-API int ufcik_eigvals(const double* A, int n, double* wr, double* wi) {         // for testing the eigenvalue routine
+API int ufcaik_eigvals(const double* A, int n, double* wr, double* wi) {         // for testing the eigenvalue routine
     double a[576]; std::memcpy(a, A, sizeof(double) * n * n); balanc(a, n); elmhes(a, n); return hqr(a, n, wr, wi) ? 1 : 0;
 }
