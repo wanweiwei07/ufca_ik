@@ -40,7 +40,7 @@
   </div>
   <div class="card">
     <div class="big">Fast</div>
-    <p>all solutions in 23 &micro;s for general geometry and in 27&ndash;42 &micro;s for commercial six-axis arms, in C++</p>
+    <p>all solutions in 23 &micro;s for general geometry and in 27&ndash;42 &micro;s for commercial six-axis arms in C++, and in about 2 ms in Python with NumPy</p>
   </div>
   <div class="card">
     <div class="big">Complete</div>
@@ -213,8 +213,9 @@
     The solver is implemented in C++, in Python, and in JavaScript, each in a single file, under the MIT License.
     It reads DH parameters or a URDF file, holds the extra joints of a redundant arm at given angles, and returns
     every solution with its angles in <span class="m">[-\pi,\pi)</span>. The Python implementation needs only
-    NumPy. The C++ implementation needs only the standard library. The JavaScript implementation has no
-    dependencies and computes the solutions on this page.
+    NumPy. It takes 1.5 ms per query for general geometry and 1.8 to 2.5 ms for commercial six-axis arms on the
+    processor of the table above. The C++ implementation needs only the standard library. The JavaScript
+    implementation has no dependencies and computes the solutions on this page.
   </p>
 <pre><code>import numpy as np
 from ufc_ik import UfcIK

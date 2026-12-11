@@ -8,7 +8,8 @@ The solver returns **all** inverse kinematics solutions of a six-revolute (6R) m
 - **Unified.** Every 6R geometry is treated by the same computation, with no classification of the robot, no
   symbolic derivation, and no generated code. A seven-axis arm is solved with one joint held at any angle.
 - **Fast.** The C++ implementation computes all solutions in 23 microseconds for general geometry and in 27 to 42
-  microseconds for commercial six-axis arms.
+  microseconds for commercial six-axis arms. The Python implementation, which uses only NumPy, takes 1.5
+  milliseconds for general geometry and 1.8 to 2.5 milliseconds for commercial six-axis arms.
 - **Complete.** In experiments on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15
   commercial arms, the solver finds every solution of a multistart numerical reference.
 

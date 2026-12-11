@@ -147,14 +147,21 @@ function addSkeleton(meta, linkObjs, s) {
   const o = W.map(M => new THREE.Vector3().setFromMatrixPosition(M));
   const z = W.map((M, i) => meta.axis[i].clone().transformDirection(M));
   const base = o[0], tip = o[n], starts = [null];
+  let reach = 0;                                                        // length of the chain from the base to the tip
+  for (let j = 1; j <= n; j++) reach += o[j].distanceTo(o[j - 1]);
   let cur = o[1].clone().addScaledVector(z[1], base.clone().sub(o[1]).dot(z[1]));   // foot of the base on axis 1
   for (let j = 1; j <= n; j++) {
     starts[j] = cur;
     if (j < n) {
       const nrm = new THREE.Vector3().crossVectors(z[j], z[j + 1]);
       let p1 = cur;                                                     // parallel axes: the normal through this point
-      if (nrm.length() > 1e-6)
-        p1 = o[j].clone().addScaledVector(z[j], new THREE.Vector3().subVectors(o[j + 1], o[j]).cross(z[j + 1]).dot(nrm) / nrm.dot(nrm));
+      if (nrm.length() > 1e-9) {
+        const foot = o[j].clone().addScaledVector(z[j], new THREE.Vector3().subVectors(o[j + 1], o[j]).cross(z[j + 1]).dot(nrm) / nrm.dot(nrm));
+        // Axes that are parallel in the design are often not exactly parallel in the data (rounded angles of a
+        // URDF file, calibrated parameters).  Their common normal then lies far outside the arm, and the link
+        // would be drawn as a line that leaves the picture.  Such a pair is treated as parallel.
+        if (foot.distanceTo(o[j]) <= reach) p1 = foot;
+      }
       cur = o[j + 1].clone().addScaledVector(z[j + 1], p1.clone().sub(o[j + 1]).dot(z[j + 1]));
     }
   }
