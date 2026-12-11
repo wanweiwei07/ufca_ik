@@ -20,6 +20,9 @@ a { color: var(--accent); }
 .hero { background: linear-gradient(180deg, var(--accent-soft), var(--bg)); padding: 56px 0 28px; text-align: center; }
 .hero h1 { font-size: clamp(24px, 3.6vw, 38px); line-height: 1.25; margin: 0 0 16px; letter-spacing: -0.01em; }
 .authors { font-size: 18px; margin: 0; }
+/* the names link to the authors' own pages: in the colour of the text, with a light underline */
+.authors a { color: inherit; text-decoration: underline; text-decoration-color: #b8c2cc; text-underline-offset: 4px; }
+.authors a:hover { color: var(--accent); text-decoration-color: var(--accent); }
 .venue { color: var(--muted); margin: 4px 0 20px; }
 .buttons { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .btn {
