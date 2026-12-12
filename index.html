@@ -279,23 +279,33 @@
 <section id="code">
   <h2>Code</h2>
   <p>
-    The solver is implemented in C++, in Python, and in JavaScript, each in a single file, under the MIT License.
-    It reads DH parameters or a URDF file, holds the extra joints of a redundant arm at given angles, and returns
-    every solution with its angles in <span class="m">[-\pi,\pi)</span>. The Python implementation needs only
-    NumPy. It takes 1.5 ms per query for general geometry and 1.8 to 2.5 ms for commercial six-axis arms on the
-    processor of the table above. The C++ implementation needs only the standard library. The JavaScript
-    implementation has no dependencies and computes the solutions on this page.
+    The solver is a Python package on <a href="https://pypi.org/project/ufca-ik/">PyPI</a>. The package contains the
+    Python implementation, which needs only NumPy, and the compiled C++ implementation for Windows, Linux, and macOS.
   </p>
 <pre><code>pip install ufca-ik</code></pre>
 <pre><code>import numpy as np
-from ufca_ik import UfcaIK                                # UfcaIKC is the compiled C++ implementation
+from ufca_ik import UfcaIK, UfcaIKC        # UfcaIK: NumPy.  UfcaIKC: compiled C++, same call ik(T)
 
-ik = UfcaIK.from_urdf("robots/crx5ia.urdf")                # or UfcaIK.from_dh(d, a, alpha)
-T = ik.fk(np.random.default_rng(0).uniform(-np.pi, np.pi, 6))
-Q = ik.ik(T)                                              # (n, 6): all solutions
-print(len(Q), ik.residual(Q, T).max())
+H = np.pi / 2
+dh = dict(d=[0, 0, 0, 0.5, 0, 0], a=[0, 0.6, 0, 0, 0.13, 0], alpha=[H, 0, -H, H, H, 0])
+T = UfcaIK.from_dh(**dh).fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9])        # a target pose, 4 x 4
+Q = UfcaIKC.from_dh(**dh).ik(T)                                      # (n, 6): all solutions
+print(len(Q))                                                         # 8
 
-ik7 = UfcaIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held</code></pre>
+ik = UfcaIKC.from_urdf("my_robot.urdf")                               # a 6R arm from a URDF file
+ik7 = UfcaIKC.from_urdf("my_arm7.urdf", locked={"joint3": 0.4})       # 7-axis arm, joint 3 held</code></pre>
+  <p>
+    The solver reads DH parameters or a URDF file, holds the extra joints of a redundant arm at given angles, and
+    returns every solution with its angles in <span class="m">[-\pi,\pi)</span>. The times of the table above are
+    those of the C++ implementation. The Python implementation takes 1.5 ms per query for general geometry and 1.8 to
+    2.5 ms for commercial six-axis arms on the same processor.
+  </p>
+  <p>
+    For use without Python, the C++ implementation is the single file
+    <a href="ufca_ik/cpp/ufca_ik.cpp">ufca_ik.cpp</a>, which needs only the standard library. The JavaScript
+    implementation is the single file <a href="ufca_ik/ufca_ik.js">ufca_ik.js</a>, which has no dependencies and
+    computes the solutions on this page. All code is under the MIT License.
+  </p>
 <pre><code>// JavaScript (ES module, browser or Node)
 import { UfcaIK } from './ufca_ik.js';
 
@@ -304,16 +314,7 @@ const ik = UfcaIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], 
 const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);
 const Q = ik.ik(T);                                       // array of 6-vectors
 // UfcaIK.fromURDF(urdfText, { locked: { joint3: 0.4 } }) reads a URDF file's text</code></pre>
-  <table class="files">
-    <tbody>
-      <tr><td><a href="ufca_ik/ufca_ik.py">ufca_ik.py</a></td><td>Python implementation, one file, NumPy only</td></tr>
-      <tr><td><a href="ufca_ik/cpp/ufca_ik.cpp">cpp/ufca_ik.cpp</a></td><td>C++ implementation, one file, standard library only</td></tr>
-      <tr><td><a href="ufca_ik/ufca_ik_c.py">ufca_ik_c.py</a></td><td>Python wrapper of the compiled C++ implementation</td></tr>
-      <tr><td><a href="ufca_ik/ufca_ik.js">ufca_ik.js</a></td><td>JavaScript implementation, one file, no dependencies</td></tr>
-      <tr><td><a href="ufca_ik/example.py">example.py</a></td><td>A DH robot, a URDF robot, and a seven-axis arm with one joint held</td></tr>
-    </tbody>
-  </table>
-  <p><a class="btn primary" href="https://github.com/wanweiwei07/ufca_ik">Code on GitHub</a></p>
+  <p><a class="btn primary" href="https://pypi.org/project/ufca-ik/">Package on PyPI</a> <a class="btn" href="https://github.com/wanweiwei07/ufca_ik">Code on GitHub</a></p>
 </section>
 
 <section id="cite">
