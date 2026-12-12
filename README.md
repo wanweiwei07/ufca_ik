@@ -125,10 +125,10 @@ settings, and the details.
 | Solver | Set A | Set B1 | Set B2 | Time per query | First query for a new manipulator |
 |---|---|---|---|---|---|
 | This solver, C++ | 71,096 | 19,384 | 2,938 | 26 to 29 µs | 0.36 to 0.38 ms |
-| EAIK 1.2.2 | accepts no manipulator | 3,452 of the 3,698 solutions of the 756 targets that it accepts | 344 of the 370 solutions of the 89 targets that it accepts | 12 to 15 µs | 0.09 ms |
-| IK-Geo, Rust implementation | 2,236 | 6,441 | 964 | 0.3 to 8 ms | none |
-| ssik 9.1.0, compiled solvers | 71,095 | 14,987 | 2,554 | 0.20 to 0.35 ms | 46 to 75 s without a closed form |
-| ssik 9.1.0, solvers in Python | 71,095 | 18,530 | 2,830 | 0.9 to 3.0 ms | 46 to 75 s without a closed form |
+| [EAIK](https://github.com/OstermD/EAIK) 1.2.2 | accepts no manipulator | 3,452 of the 3,698 solutions of the 756 targets that it accepts | 344 of the 370 solutions of the 89 targets that it accepts | 12 to 15 µs | 0.09 ms |
+| [IK-Geo](https://github.com/rpiRobotics/ik-geo), Rust implementation | 2,236 | 6,441 | 964 | 0.3 to 8 ms | none |
+| [ssik](https://github.com/personalrobotics/ssik) 9.1.0, compiled solvers | 71,095 | 14,987 | 2,554 | 0.20 to 0.35 ms | 46 to 75 s without a closed form |
+| [ssik](https://github.com/personalrobotics/ssik) 9.1.0, solvers in Python | 71,095 | 18,530 | 2,830 | 0.9 to 3.0 ms | 46 to 75 s without a closed form |
 
 The nondegenerate targets have 71,096 solutions in set A, 19,384 in set B1, and 2,938 in set B2. A time range
 gives the medians of the three sets. The times include the call from Python, except for IK-Geo, which is timed

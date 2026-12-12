@@ -224,6 +224,33 @@
       geometry, set B has 1,375 manipulators with special geometry, and sets C and D have 15 commercial arms.
     </figcaption>
   </figure>
+  <h3>Comparison with public solvers</h3>
+  <div class="table-wrap">
+  <table class="results">
+    <thead>
+      <tr><th rowspan="2">Solver</th><th colspan="3" style="text-align:center">Solutions found</th><th rowspan="2">Time per query</th><th rowspan="2">New manipulator</th></tr>
+      <tr><th>Set A</th><th>Set B1</th><th>Set B2</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>This solver (C++)</td><td>100%</td><td>100%</td><td>100%</td><td>26&ndash;29 &micro;s</td><td>0.36&ndash;0.38 ms</td></tr>
+      <tr class="sep"><td><a href="https://github.com/OstermD/EAIK">EAIK</a> 1.2.2</td><td>accepts none</td><td>93.3%*</td><td>93.0%*</td><td>12&ndash;15 &micro;s</td><td>0.09 ms</td></tr>
+      <tr><td><a href="https://github.com/rpiRobotics/ik-geo">IK-Geo</a> (Rust)</td><td>3.1%</td><td>33.2%</td><td>32.8%</td><td>0.3&ndash;8 ms</td><td>none</td></tr>
+      <tr><td><a href="https://github.com/personalrobotics/ssik">ssik</a> 9.1.0, compiled</td><td>all but one</td><td>77.3%</td><td>86.9%</td><td>0.20&ndash;0.35 ms</td><td>46&ndash;75 s</td></tr>
+      <tr><td><a href="https://github.com/personalrobotics/ssik">ssik</a> 9.1.0, Python</td><td>all but one</td><td>95.6%</td><td>96.3%</td><td>0.9&ndash;3.0 ms</td><td>46&ndash;75 s</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">
+    The table summarizes Table 9 of the paper. All solvers were run on the same targets and on the same machine. The
+    nondegenerate targets have 71,096 solutions in set A (2,000 random manipulators, 10 targets each), 19,384 in set B1
+    (4,045 targets with special geometry), and 2,938 in set B2 (740 targets). A solution counts as found if the solver
+    returns it with a pose error below 10<sup>&minus;6</sup>. *EAIK accepts no manipulator of set A, and it accepts the
+    manipulators of 19% of the targets of set B1 and of 12% of those of set B2. Its percentages refer to the accepted
+    targets. The time per query is the median, given as the range over the three sets. The last column is the time
+    of the first query for a manipulator that the solver has not seen before. For ssik, it is given for a manipulator
+    without a closed form. The three sets can be downloaded as <a href="#benchmark">benchmark sets</a>.
+  </p>
+  <h3>Commercial and seven-axis arms</h3>
   <div class="table-wrap">
   <table class="results">
     <thead><tr><th>Arm</th><th>Targets</th><th>Solutions per target</th><th>Solutions in the pool</th><th>Found</th><th>Median time (&micro;s)</th><th>99th percentile (&micro;s)</th></tr></thead>
