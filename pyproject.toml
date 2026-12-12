@@ -34,3 +34,27 @@ include-package-data = false
 
 [tool.setuptools.package-data]
 ufca_ik = ["cpp/*.cpp", "robots/*.urdf"]
+
+# Wheels with the compiled C++ core, built by .github/workflows/wheels.yml. The library does not depend on the Python
+# version, so it is built with one Python, and setup.py tags the wheel py3-none-<platform>.
+[tool.cibuildwheel]
+build = "cp312-*"
+skip = "*-musllinux_*"
+test-requires = ["numpy"]
+test-command = "python {project}/benchmark/evaluate.py {project}/benchmark/set_B2.zip --cpp --check"
+
+[tool.cibuildwheel.environment]
+UFCA_IK_REQUIRE_LIB = "1"
+
+[tool.cibuildwheel.linux]
+archs = ["native"]
+
+[tool.cibuildwheel.windows]
+archs = ["AMD64"]
+
+[tool.cibuildwheel.macos]
+archs = ["x86_64", "arm64"]
+
+[tool.cibuildwheel.macos.environment]
+UFCA_IK_REQUIRE_LIB = "1"
+MACOSX_DEPLOYMENT_TARGET = "11.0"

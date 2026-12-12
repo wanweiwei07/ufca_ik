@@ -4,6 +4,7 @@
     python evaluate.py set_A.zip --cpp           the same with the compiled C++ core (built as the README of the repository says)
     python evaluate.py set_A.zip results.json    score the output of any other solver
     python evaluate.py set_A.zip --limit 500     only the first 500 targets
+    python evaluate.py set_A.zip --check         exit code 1 unless every solution is found (for automatic tests)
 
 results.json maps the id of a target to the joint vectors that the solver returned for it, in radians:
 
@@ -75,9 +76,11 @@ def score(robots, targets, results):
 
 def run_ufca_ik(robots, targets, cpp=False):
     """all solutions of every target with the solver of this repository; returns results and the times per query"""
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, os.path.join(here, ".."))
-    import ufca_ik
+    try:
+        import ufca_ik                                   # the installed package
+    except ImportError:                                  # or the folder ufca_ik of the repository, next to this folder
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        import ufca_ik
     cls = ufca_ik.UfcaIKC if cpp else ufca_ik.UfcaIK
     solvers, results, times = {}, {}, []
     for t in targets:
@@ -113,6 +116,8 @@ def main(argv):
     if times is not None:
         print("   time per query, with the call from Python: median %.1f us, 99th percentile %.1f us"
               % (1e6 * np.median(times), 1e6 * np.percentile(times, 99)))
+    if "--check" in argv and (s["found"] < s["solutions"] or s["solutions"] == 0):
+        return 1
     return 0
 
 

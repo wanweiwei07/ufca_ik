@@ -1,0 +1,73 @@
+# Builds the wheels of the package ufca-ik and, for a version tag, publishes them to PyPI.
+#
+# A wheel with the compiled C++ core is built for Linux (x86_64, aarch64), Windows (x86_64), and macOS (x86_64, arm64).
+# The library does not use the Python C API, so one wheel per platform serves every Python version (py3-none-<platform>).
+# A pure Python wheel and the source distribution are built as well. pip installs the pure Python wheel on a platform
+# for which there is no wheel with the library.
+#
+# Publishing uses the trusted publisher of PyPI (no token): project ufca-ik, workflow wheels.yml, environment pypi.
+name: wheels
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ufca_ik/**"
+      - "setup.py"
+      - "pyproject.toml"
+      - ".github/workflows/wheels.yml"
+    tags: ["v*"]
+
+jobs:
+  wheels:
+    name: wheel on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pypa/cibuildwheel@v4.4.0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  pure:
+    name: source distribution and pure Python wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build
+      - run: python -m build
+        env:
+          UFCA_IK_PURE: "1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-pure
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish to PyPI
+    needs: [wheels, pure]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/ufca-ik
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
