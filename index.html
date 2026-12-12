@@ -139,6 +139,39 @@
   </p>
 </section>
 
+<section id="families">
+  <h2>Solver families</h2>
+  <p>
+    Existing solvers for six-axis arms achieve at most two of the three properties. The table lists the solver
+    families with the geometries that they accept, the solutions that they return, and the preparation that they
+    require for each robot.
+  </p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Family</th><th>Type</th><th>Geometry</th><th>Guess</th><th>Returns</th><th>Preparation per robot</th><th>Special geometry</th></tr></thead>
+    <tbody>
+      <tr><td>Pieper, subproblems</td><td>Analytic (closed form)</td><td>Special only</td><td>No</td><td>All</td><td>Derivation per family</td><td>Required</td></tr>
+      <tr><td><a href="https://github.com/rdiankov/openrave">IKFast</a></td><td>Analytic (generated code)</td><td>Solvable families</td><td>No</td><td>All</td><td>Generated code</td><td>Required</td></tr>
+      <tr><td><a href="https://github.com/rpiRobotics/ik-geo">IK-Geo</a></td><td>Analytic + 1-D/2-D search</td><td>Any 6R</td><td>No</td><td>All, up to grid</td><td>Classification</td><td>Exploited</td></tr>
+      <tr><td><a href="https://github.com/OstermD/EAIK">EAIK</a></td><td>Analytic (subproblems)</td><td>Solvable families</td><td>No</td><td>All</td><td>Classification</td><td>Required</td></tr>
+      <tr><td><a href="https://github.com/personalrobotics/ssik">ssik</a></td><td>Analytic + elimination</td><td>Any 6R</td><td>No</td><td>All</td><td>Classification, code</td><td>Exploited</td></tr>
+      <tr><td>CRX-specific</td><td>Algebraic / geometric</td><td>CRX family</td><td>No</td><td>All</td><td>Derivation per family</td><td>Required</td></tr>
+      <tr><td>Elimination</td><td>Algebraic, 24&times;24 eigenvalues</td><td>Any 6R</td><td>No</td><td>All</td><td>Symbolic, once</td><td>Degenerates</td></tr>
+      <tr><td>Homotopy</td><td>Global numerical (path tracking)</td><td>Any</td><td>No</td><td>All</td><td>None</td><td>Singular paths</td></tr>
+      <tr><td>Iterative</td><td>Local numerical</td><td>Any</td><td>Yes</td><td>One per seed</td><td>None</td><td>No issue</td></tr>
+      <tr><td>Learned</td><td>Data-driven</td><td>Trained robot</td><td>No</td><td>Samples</td><td>Training</td><td>No issue</td></tr>
+      <tr class="sep" style="font-weight:600"><td>This paper</td><td>Algebraic, real 16&times;16 eigenvalues</td><td>Any 6R</td><td>No</td><td>All</td><td>None</td><td>No issue</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">
+    The table repeats Table 1 of the paper. The column Guess states whether an initial guess is needed. In the last
+    column, Required means that the solver works only for special geometry. Exploited means that it uses special
+    geometry where present. Degenerates means that it fails for special geometry. Singular paths means that the
+    solution paths that are tracked become singular for special geometry.
+  </p>
+</section>
+
 <section id="viewer">
   <h2>All solutions in 3-D</h2>
   <p class="lead">
@@ -237,6 +270,7 @@
       <tr><td><a href="https://github.com/rpiRobotics/ik-geo">IK-Geo</a> (Rust)</td><td>3.1%</td><td>33.2%</td><td>32.8%</td><td>0.3&ndash;8 ms</td><td>none</td></tr>
       <tr><td><a href="https://github.com/personalrobotics/ssik">ssik</a> 9.1.0, compiled</td><td>all but one</td><td>77.3%</td><td>86.9%</td><td>0.20&ndash;0.35 ms</td><td>46&ndash;75 s</td></tr>
       <tr><td><a href="https://github.com/personalrobotics/ssik">ssik</a> 9.1.0, Python</td><td>all but one</td><td>95.6%</td><td>96.3%</td><td>0.9&ndash;3.0 ms</td><td>46&ndash;75 s</td></tr>
+      <tr class="sep"><td><a href="https://github.com/rdiankov/openrave">IKFast</a></td><td colspan="5" style="text-align:left; white-space:normal">not run: it derives a closed-form solver for each manipulator symbolically and generates its C++ code offline, which requires a geometry that admits a closed form</td></tr>
     </tbody>
   </table>
   </div>
@@ -248,7 +282,7 @@
     manipulators of 19% of the targets of set B1 and of 12% of those of set B2. Its percentages refer to the accepted
     targets. The time per query is the median, given as the range over the three sets. The last column is the time
     of the first query for a manipulator that the solver has not seen before. For ssik, it is given for a manipulator
-    without a closed form. The three sets can be downloaded as <a href="#benchmark">benchmark sets</a>.
+    without a closed form. IKFast is listed because it is widely used, but it was not part of the measurements. The three sets can be downloaded as <a href="#benchmark">benchmark sets</a>.
   </p>
   <h3>Commercial and seven-axis arms</h3>
   <div class="table-wrap">

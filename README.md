@@ -134,6 +134,10 @@ The nondegenerate targets have 71,096 solutions in set A, 19,384 in set B1, and 
 gives the medians of the three sets. The times include the call from Python, except for IK-Geo, which is timed
 inside a compiled program. The closed-form families of IK-Geo take about 3 µs.
 
+[IKFast](https://github.com/rdiankov/openrave) was not run. It derives a closed-form solver for each manipulator symbolically and generates its C++ code
+offline, which requires a geometry that admits a closed form. It is therefore not called for an arbitrary manipulator in
+the way of the solvers above.
+
 ## Conventions
 
 - Forward kinematics: `T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6`, each joint turning about the z axis of its frame.
