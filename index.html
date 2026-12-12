@@ -57,7 +57,14 @@
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
 } }
 </script>
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<!-- The files of the 3-D view are fetched at once, in parallel with the page, instead of one after the other when the
+     scripts at the end of the page ask for them. The formulas are typeset after the text is shown. -->
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js">
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js">
+<link rel="preload" as="script" href="data/robots.js">
+<link rel="preload" as="script" href="data/crx5ia.js">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
 </head>
 <body>
@@ -96,7 +103,7 @@
 
 <section>
   <figure class="wide">
-    <img src="img/fig_fr3.png" alt="A Franka Research 3 with each joint held in turn, and all IK solutions of each of the seven chains">
+    <img src="img/fig_fr3.webp" alt="A Franka Research 3 with each joint held in turn, and all IK solutions of each of the seven chains">
     <figcaption>
       A seven-axis arm with one joint held is a 6R manipulator, and each choice of the held joint gives a different one.
       The panels show a Franka Research 3 with each joint held in turn. For one target pose, a single query of the
@@ -170,7 +177,7 @@
   <h2>Method</h2>
   <div class="ideas">
     <article class="idea">
-      <figure><img src="img/web_values.png" alt="A curve of degree 2 in the cosine and sine of an angle, its values at five equally spaced angles, and its four roots" loading="lazy"></figure>
+      <figure><img src="img/web_values.webp" alt="A curve of degree 2 in the cosine and sine of an angle, its values at five equally spaced angles, and its four roots" loading="lazy"></figure>
       <h3><span class="num">1</span>No symbolic derivation</h3>
       <p>The matrices of the elimination hold coefficients of trigonometric polynomials in the joint angles.
          A polynomial of degree <span class="m">K</span> has <span class="m">2K+1</span> coefficients, and its values
@@ -178,7 +185,7 @@
          <span class="m">4\times4</span> matrices of the forward kinematics, so nothing is derived for a robot.</p>
     </article>
     <article class="idea">
-      <figure><img src="img/web_arrangements.png" alt="A six-joint chain drawn twice, with the joints coloured by their role in the two arrangements of the loop-closure equation" loading="lazy"></figure>
+      <figure><img src="img/web_arrangements.webp" alt="A six-joint chain drawn twice, with the joints coloured by their role in the two arrangements of the loop-closure equation" loading="lazy"></figure>
       <h3><span class="num">2</span>Two arrangements, eight equations</h3>
       <p>The loop-closure equation is arranged in two ways that retain the same three joint angles
          <span class="m">q_3</span>, <span class="m">q_4</span>, and <span class="m">q_5</span>. The first describes
@@ -187,7 +194,7 @@
          six equations, and four are common to both. This gives eight independent equations.</p>
     </article>
     <article class="idea">
-      <figure><img src="img/web_system.png" alt="An eight by eight matrix times a vector of eight unknowns, and the order in which the joint angles are computed" loading="lazy"></figure>
+      <figure><img src="img/web_system.webp" alt="An eight by eight matrix times a vector of eight unknowns, and the order in which the joint angles are computed" loading="lazy"></figure>
       <h3><span class="num">3</span>A linear system</h3>
       <p>When the middle angle <span class="m">q_4</span> is fixed, the eight equations form an
          <span class="m">8\times8</span> linear system for the sines and cosines of <span class="m">q_3</span> and
@@ -198,7 +205,7 @@
          other angles follow.</p>
     </article>
     <article class="idea">
-      <figure><img src="img/web_flow.png" alt="Flow of the solver for one target pose, with the rank test, the six sets of retained joints, and the fallback" loading="lazy"></figure>
+      <figure><img src="img/web_flow.webp" alt="Flow of the solver for one target pose, with the rank test, the six sets of retained joints, and the fallback" loading="lazy"></figure>
       <h3><span class="num">4</span>Rank test and fallback</h3>
       <p>A rank test decides for each target whether the retained joints can be used. If not, three other
          consecutive joints are retained, and there are six such sets. If all six are rejected, a fallback with one
@@ -210,7 +217,7 @@
 <section>
   <h2>Results</h2>
   <figure class="wide">
-    <img src="img/fig_robots.png" alt="Manipulators of the experiments" loading="lazy">
+    <img src="img/fig_robots.webp" alt="Manipulators of the experiments" loading="lazy">
     <figcaption>
       Manipulators of the experiments (Figure 10 of the paper). Set A has 2,000 random manipulators without special
       geometry, set B has 1,375 manipulators with special geometry, and sets C and D have 15 commercial arms.
@@ -332,8 +339,10 @@ const Q = ik.ik(T);                                       // array of 6-vectors
 </footer>
 
 <script>
-document.querySelectorAll('.m').forEach(e => {
-  try { katex.render(e.textContent, e, { throwOnError: false }); } catch (_) {}
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelectorAll('.m').forEach(e => {
+    try { katex.render(e.textContent, e, { throwOnError: false }); } catch (_) {}
+  });
 });
 </script>
 <script src="assets/ufca_ik.page.js"></script>
