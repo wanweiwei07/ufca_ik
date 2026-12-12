@@ -155,7 +155,6 @@
       <tr><td><a href="https://github.com/rpiRobotics/ik-geo">IK-Geo</a></td><td>Analytic + 1-D/2-D search</td><td>Any 6R</td><td>No</td><td>All, up to grid</td><td>Classification</td><td>Exploited</td></tr>
       <tr><td><a href="https://github.com/OstermD/EAIK">EAIK</a></td><td>Analytic (subproblems)</td><td>Solvable families</td><td>No</td><td>All</td><td>Classification</td><td>Required</td></tr>
       <tr><td><a href="https://github.com/personalrobotics/ssik">ssik</a></td><td>Analytic + elimination</td><td>Any 6R</td><td>No</td><td>All</td><td>Classification, code</td><td>Exploited</td></tr>
-      <tr><td><a href="https://doi.org/10.3390/robotics13060091">CRX-specific</a></td><td>Algebraic / geometric</td><td>CRX family</td><td>No</td><td>All</td><td>Derivation per family</td><td>Required</td></tr>
       <tr><td><a href="https://doi.org/10.1115/1.2919218">Elimination</a></td><td>Algebraic, 24&times;24 eigenvalues</td><td>Any 6R</td><td>No</td><td>All</td><td>Symbolic, once</td><td>Degenerates</td></tr>
       <tr><td><a href="https://doi.org/10.1016/0094-114X%2891%2990024-X">Homotopy</a></td><td>Global numerical (path tracking)</td><td>Any</td><td>No</td><td>All</td><td>None</td><td>Singular paths</td></tr>
       <tr><td><a href="https://doi.org/10.1109/HUMANOIDS.2015.7363472">Iterative</a></td><td>Local numerical</td><td>Any</td><td>Yes</td><td>One per seed</td><td>None</td><td>No issue</td></tr>
@@ -165,7 +164,7 @@
   </table>
   </div>
   <p class="note">
-    The table repeats Table 1 of the paper. The column Guess states whether an initial guess is needed. In the last
+    The table follows Table 1 of the paper. The column Guess states whether an initial guess is needed. In the last
     column, Required means that the solver works only for special geometry. Exploited means that it uses special
     geometry where present. Degenerates means that it fails for special geometry. Singular paths means that the
     solution paths that are tracked become singular for special geometry.
