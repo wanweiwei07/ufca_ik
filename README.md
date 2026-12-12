@@ -19,13 +19,15 @@ Project page with live 3-D views of all solutions for fifteen commercial arms: h
 
 ## Quick start
 
-The solver has three implementations, each in a single file.
-
-Python (NumPy only). Copy the file `ufca_ik/ufca_ik.py` into a project, or install the package:
-
 ```
-pip install git+https://github.com/wanweiwei07/ufca_ik.git
+pip install ufca-ik
 ```
+
+The package contains the Python implementation, which needs only NumPy, and the compiled C++ implementation for
+Windows, Linux, and macOS. The solver also has a JavaScript implementation. Each implementation is a single file,
+which can be copied into a project instead of installing the package.
+
+Python (NumPy only):
 
 ```python
 import numpy as np
@@ -42,7 +44,17 @@ ik7 = UfcaIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm
 The files in `robots/` are in the folder `ufca_ik/` of this repository. Run `python example.py` in that folder for
 three complete examples.
 
-C++ (standard library only), called from Python through a small wrapper:
+C++ (standard library only), called from Python with the same interface:
+
+```python
+from ufca_ik import UfcaIKC
+ik = UfcaIKC.from_urdf("robots/ur3e.urdf")
+Q = ik.ik(T)
+```
+
+The installed package contains the compiled library. It is built with portable compiler flags, so that it runs on
+every processor. A build for the processor at hand is a few percent faster. It is also the way to use the C++
+implementation from the files of this repository without installing the package:
 
 ```
 cd ufca_ik
@@ -51,9 +63,7 @@ g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufca_ik.so cpp/ufca_ik.
 ```
 
 ```python
-from ufca_ik_c import UfcaIKC                             # with the installed package: from ufca_ik import UfcaIKC
-ik = UfcaIKC.from_urdf("robots/ur3e.urdf")
-Q = ik.ik(T)
+from ufca_ik_c import UfcaIKC                             # in the folder ufca_ik of this repository
 ```
 
 The C interface is listed at the top of `cpp/ufca_ik.cpp` (`ufcaik_init`, `ufcaik_solve`, `ufcaik_solve_batch`).
@@ -82,7 +92,7 @@ const Q = ik.ik(T);                                       // array of 6-vectors
 | `benchmark/` | Benchmark sets A, B1, and B2 with all solutions, and the script that scores a solver |
 | `ufca_ik.pdf` | The paper |
 | `index.html`, `assets/`, `data/`, `img/` | The project page |
-| `pyproject.toml`, `package.json` | Descriptions of the package for pip and npm |
+| `pyproject.toml`, `setup.py`, `package.json` | Descriptions of the package for pip and npm |
 | `CITATION.cff`, `llms.txt` | Citation data, and a summary of the project for language models |
 
 ## Benchmark sets

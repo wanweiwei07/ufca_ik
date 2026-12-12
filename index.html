@@ -278,8 +278,9 @@
     processor of the table above. The C++ implementation needs only the standard library. The JavaScript
     implementation has no dependencies and computes the solutions on this page.
   </p>
+<pre><code>pip install ufca-ik</code></pre>
 <pre><code>import numpy as np
-from ufca_ik import UfcaIK
+from ufca_ik import UfcaIK                                # UfcaIKC is the compiled C++ implementation
 
 ik = UfcaIK.from_urdf("robots/crx5ia.urdf")                # or UfcaIK.from_dh(d, a, alpha)
 T = ik.fk(np.random.default_rng(0).uniform(-np.pi, np.pi, 6))

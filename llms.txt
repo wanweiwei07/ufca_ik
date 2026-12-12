@@ -12,6 +12,8 @@
 - Limit: a target with a continuum of solutions is reported as degenerate, and its solutions are not enumerated.
 - Paper: Weiwei Wan and Kensuke Harada, "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators", preprint, 2026.
 
+Installation: `pip install ufca-ik`. The package contains the NumPy solver (class `UfcaIK`) and, for Windows, Linux, and macOS, the compiled C++ solver with the same interface (class `UfcaIKC`).
+
 Minimal use in Python:
 
 ```python
