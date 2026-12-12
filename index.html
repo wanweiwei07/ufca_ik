@@ -378,6 +378,49 @@ const Q = ik.ik(T);                                       // array of 6-vectors
   <p><a class="btn primary" href="https://pypi.org/project/ufca-ik/">Package on PyPI</a> <a class="btn" href="https://github.com/wanweiwei07/ufca_ik">Code on GitHub</a></p>
 </section>
 
+<section id="moveit">
+  <h2>MoveIt 2 plugin</h2>
+  <p>
+    The solver is also available as a kinematics plugin for MoveIt 2, in the repository
+    <a href="https://github.com/wanweiwei07/ufca_ik_moveit">ufca_ik_moveit</a>. The plugin reads the kinematic chain of a planning group from the robot
+    model when MoveIt starts, so no code is generated for a robot. It is selected with one line in
+    <code>kinematics.yaml</code>.
+  </p>
+<pre><code>arm:
+  kinematics_solver: ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin</code></pre>
+  <p>
+    The planning group may have six revolute joints, or seven, of which one is held. The plugin applies the joint
+    limits and returns the solution closest to the seed. With the multi-solution call of MoveIt it returns all
+    solutions.
+  </p>
+  <h3>Comparison with the KDL plugin</h3>
+  <p>
+    KDL is the default kinematics plugin of MoveIt. It is a numerical solver that iterates from the seed and returns
+    one solution. Both plugins were called through <code>RobotState::setFromIK</code> on 300 random reachable poses
+    with random seeds and a timeout of 5 ms, which is common in MoveIt configurations.
+  </p>
+  <div class="table-wrap">
+  <table class="results">
+    <thead>
+      <tr><th rowspan="2">Arm</th><th colspan="2" style="text-align:center">This plugin</th><th colspan="2" style="text-align:center">KDL plugin</th></tr>
+      <tr><th>Poses solved</th><th>Median time</th><th>Poses solved</th><th>Median time</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>FANUC CRX-5iA</td><td>300</td><td>37&nbsp;&micro;s</td><td>273</td><td>582&nbsp;&micro;s</td></tr>
+      <tr><td>Universal Robots UR3e</td><td>300</td><td>33&nbsp;&micro;s</td><td>269</td><td>591&nbsp;&micro;s</td></tr>
+      <tr><td>Franka Research 3, seven axes</td><td>300</td><td>53&nbsp;&micro;s</td><td>274</td><td>417&nbsp;&micro;s</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">
+    The times were measured on a single core of an Intel Core Ultra 9 285K processor with ROS 2 Kilted. With a timeout
+    of 50 ms, KDL solves 299 or 300 of the poses. The slowest query of this plugin took 0.9 ms. On 100 straight
+    Cartesian paths of 5 cm, the two plugins complete about the same number of paths, which are 72 and 72 on the
+    CRX-5iA, 64 and 60 on the UR3e, and 83 and 85 on the Franka Research 3.
+  </p>
+  <p><a class="btn primary" href="https://github.com/wanweiwei07/ufca_ik_moveit">MoveIt 2 plugin on GitHub</a></p>
+</section>
+
 <section id="faq">
   <h2>Questions and answers</h2>
   <details class="qa">

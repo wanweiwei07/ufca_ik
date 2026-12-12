@@ -38,6 +38,7 @@ ik7 = UfcaIK.from_urdf("arm7.urdf", locked={"joint3": 0.4})   # seven-axis arm w
 - [cpp/ufca_ik.cpp](https://wanweiwei07.github.io/ufca_ik/ufca_ik/cpp/ufca_ik.cpp): C++ implementation, one file, standard library only (C interface `ufcaik_init`, `ufcaik_solve`, `ufcaik_solve_batch`)
 - [ufca_ik_c.py](https://wanweiwei07.github.io/ufca_ik/ufca_ik/ufca_ik_c.py): Python wrapper of the compiled C++ implementation (class `UfcaIKC`)
 - [ufca_ik.js](https://wanweiwei07.github.io/ufca_ik/ufca_ik/ufca_ik.js): JavaScript implementation, ES module, no dependencies (class `UfcaIK`)
+- [ufca_ik_moveit](https://github.com/wanweiwei07/ufca_ik_moveit): kinematics plugin for MoveIt 2 (ROS 2), selected with one line in kinematics.yaml (`kinematics_solver: ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin`), no generated code per robot, six-axis arms and seven-axis arms with one joint held
 - [example.py](https://wanweiwei07.github.io/ufca_ik/ufca_ik/example.py): a robot from DH parameters, a robot from a URDF file, and a seven-axis arm with one joint held
 
 ## Benchmark

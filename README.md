@@ -79,6 +79,26 @@ const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);
 const Q = ik.ik(T);                                       // array of 6-vectors
 ```
 
+## MoveIt 2 plugin
+
+The solver is also available as a kinematics plugin for MoveIt 2, in the repository
+[ufca_ik_moveit](https://github.com/wanweiwei07/ufca_ik_moveit). The plugin reads the kinematic chain of a planning group from the robot model when MoveIt
+starts, so no code is generated for a robot. It is selected with one line in `kinematics.yaml`.
+
+```yaml
+arm:
+  kinematics_solver: ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin
+```
+
+The table compares it with KDL, the default kinematics plugin of MoveIt, on 300 random reachable poses with random
+seeds and a timeout of 5 ms.
+
+| Arm | This plugin, poses solved | This plugin, median time | KDL, poses solved | KDL, median time |
+|---|---|---|---|---|
+| FANUC CRX-5iA | 300 | 37 µs | 273 | 582 µs |
+| Universal Robots UR3e | 300 | 33 µs | 269 | 591 µs |
+| Franka Research 3, seven axes | 300 | 53 µs | 274 | 417 µs |
+
 ## Files
 
 | Path | Content |
