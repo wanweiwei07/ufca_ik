@@ -484,6 +484,20 @@ Q = ik.ik(T)                                 # T: 4 x 4 target pose of the last 
 Q = ik7.ik(T)                                                        # (n, 6): the angles of the six free joints</code></pre>
   </details>
   <details class="qa">
+    <summary>Can I use it in MoveIt?</summary>
+    <p>
+      Yes. The repository <a href="https://github.com/wanweiwei07/ufca_ik_moveit">ufca_ik_moveit</a> holds a kinematics plugin for MoveIt 2. It is selected with
+      one line in <code>kinematics.yaml</code>, and no code is generated for a robot.
+    </p>
+<pre><code>arm:
+  kinematics_solver: ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin</code></pre>
+    <p>
+      The plugin applies the joint limits, returns the solution closest to the seed, and solves a seven-axis arm
+      with one joint held. It is built and tested on ROS 2 Humble, Jazzy, and Kilted. The section
+      <a href="#moveit">MoveIt 2 plugin</a> compares it with the KDL plugin, which is the default of MoveIt.
+    </p>
+  </details>
+  <details class="qa">
     <summary>Does the solver apply joint limits?</summary>
     <p>
       No. It returns every solution of the kinematic equations, with each angle in <span class="m">[-\pi,\pi)</span>.

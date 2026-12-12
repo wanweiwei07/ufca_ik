@@ -241,6 +241,20 @@ ik7 = UfcaIKC.from_urdf("my_arm7.urdf", locked={"joint3": 0.4})      # joint3 is
 Q = ik7.ik(T)                                                        # (n, 6): the angles of the six free joints
 ```
 
+### Can I use it in MoveIt?
+
+Yes. The repository [ufca_ik_moveit](https://github.com/wanweiwei07/ufca_ik_moveit) holds a kinematics plugin for MoveIt 2. It is selected with one line in
+`kinematics.yaml`, and no code is generated for a robot.
+
+```yaml
+arm:
+  kinematics_solver: ufca_ik_kinematics_plugin/UfcaIKKinematicsPlugin
+```
+
+The plugin applies the joint limits, returns the solution closest to the seed, and solves a seven-axis arm with one
+joint held. It is built and tested on ROS 2 Humble, Jazzy, and Kilted. The section [MoveIt 2 plugin](#moveit-2-plugin)
+compares it with the KDL plugin, which is the default of MoveIt.
+
 ### Does the solver apply joint limits?
 
 No. It returns every solution of the kinematic equations, with each angle in [-pi, pi). The solutions outside the
