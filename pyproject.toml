@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ufca-ik"
+version = "0.1.0"
+description = "All inverse kinematics solutions of any 6R manipulator: unified, fast, and complete algebraic inverse kinematics"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Weiwei Wan" }, { name = "Kensuke Harada" }]
+dependencies = ["numpy"]
+keywords = ["inverse kinematics", "IK", "6R", "manipulator", "robot arm", "robotics", "kinematics", "URDF", "DH parameters"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.urls]
+Homepage = "https://wanweiwei07.github.io/ufca_ik/"
+Repository = "https://github.com/wanweiwei07/ufca_ik"
+Paper = "https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf"
+
+[tool.setuptools]
+packages = ["ufca_ik"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+ufca_ik = ["cpp/*.cpp", "robots/*.urdf"]

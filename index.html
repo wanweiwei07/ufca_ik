@@ -5,6 +5,50 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Unified, fast, and complete algebraic inverse kinematics for 6R manipulators</title>
 <meta name="description" content="A unified, fast, and complete algebraic inverse kinematics solver for 6R manipulators: paper, code in C++, Python and JavaScript, and interactive 3-D views of all solutions.">
+<link rel="canonical" href="https://wanweiwei07.github.io/ufca_ik/">
+<meta name="citation_title" content="Unified, fast, and complete algebraic inverse kinematics for 6R manipulators">
+<meta name="citation_author" content="Wan, Weiwei">
+<meta name="citation_author" content="Harada, Kensuke">
+<meta name="citation_publication_date" content="2026/12/12">
+<meta name="citation_pdf_url" content="https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Unified, fast, and complete algebraic inverse kinematics for 6R manipulators">
+<meta property="og:description" content="A unified, fast, and complete algebraic inverse kinematics solver for 6R manipulators: paper, code in C++, Python and JavaScript, and interactive 3-D views of all solutions.">
+<meta property="og:url" content="https://wanweiwei07.github.io/ufca_ik/">
+<meta property="og:image" content="https://wanweiwei07.github.io/ufca_ik/img/fig_fr3.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "ScholarlyArticle",
+      "@id": "https://wanweiwei07.github.io/ufca_ik/#paper",
+      "headline": "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators",
+      "author": [
+        { "@type": "Person", "name": "Weiwei Wan", "url": "https://wanweiwei07.github.io/" },
+        { "@type": "Person", "name": "Kensuke Harada", "url": "http://www.hlab.sys.es.osaka-u.ac.jp/people/harada/" }
+      ],
+      "datePublished": "2026-12-12",
+      "url": "https://wanweiwei07.github.io/ufca_ik/",
+      "encoding": { "@type": "MediaObject", "contentUrl": "https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf", "encodingFormat": "application/pdf" }
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "name": "ufca_ik",
+      "description": "All inverse kinematics solutions of a 6R manipulator of any geometry, in C++, Python (NumPy only), and JavaScript.",
+      "codeRepository": "https://github.com/wanweiwei07/ufca_ik",
+      "programmingLanguage": ["C++", "Python", "JavaScript"],
+      "license": "https://opensource.org/licenses/MIT",
+      "author": [
+        { "@type": "Person", "name": "Weiwei Wan" },
+        { "@type": "Person", "name": "Kensuke Harada" }
+      ],
+      "citation": { "@id": "https://wanweiwei07.github.io/ufca_ik/#paper" }
+    }
+  ]
+}
+</script>
 <link rel="stylesheet" href="assets/style.css">
 <script type="importmap">
 { "imports": {
@@ -26,6 +70,7 @@
       <a class="btn primary" href="ufca_ik.pdf">Paper (PDF)</a>
       <a class="btn" href="https://github.com/wanweiwei07/ufca_ik">Code on GitHub</a>
       <a class="btn" href="#viewer">3-D solutions</a>
+      <a class="btn" href="#benchmark">Benchmark</a>
       <a class="btn" href="#cite">Cite</a>
     </nav>
   </div>
@@ -203,6 +248,24 @@
     targets, the solver finds all 19,380 reference solutions. The classical elimination finds 31% of them, and 87%
     when the order of elimination is selected per robot.
   </p>
+</section>
+
+<section id="benchmark">
+  <h2>Benchmark sets</h2>
+  <p>
+    The manipulators and targets of sets A and B are available as benchmark sets for solvers that return all IK
+    solutions. Each package holds the DH parameters and a URDF file of every manipulator, the target poses, and all
+    known solutions of every target. The script <a href="benchmark/evaluate.py">evaluate.py</a> counts the solutions
+    that a solver finds, and <a href="https://github.com/wanweiwei07/ufca_ik/blob/main/benchmark/README.md">README.md</a>
+    describes the formats and the counting rule.
+  </p>
+  <table class="files">
+    <tbody>
+      <tr><td><a href="benchmark/set_A.zip" download>set_A.zip</a></td><td>2,000 random manipulators without special geometry, 20,000 targets, 71,096 solutions (7.2 MB)</td></tr>
+      <tr><td><a href="benchmark/set_B1.zip" download>set_B1.zip</a></td><td>635 manipulators that cover skew, intersecting, and parallel adjacent axes, 4,045 targets, 19,384 solutions (1.7 MB)</td></tr>
+      <tr><td><a href="benchmark/set_B2.zip" download>set_B2.zip</a></td><td>740 manipulators with special parameter values, 740 targets, 2,938 solutions (0.8 MB)</td></tr>
+    </tbody>
+  </table>
 </section>
 
 <section id="code">

@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the paper below."
+title: "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators"
+type: software
+version: "0.1.0"
+authors:
+  - family-names: Wan
+    given-names: Weiwei
+    affiliation: "Graduate School of Engineering Science, The University of Osaka"
+  - family-names: Harada
+    given-names: Kensuke
+    affiliation: "Graduate School of Engineering Science, The University of Osaka"
+repository-code: "https://github.com/wanweiwei07/ufca_ik"
+url: "https://wanweiwei07.github.io/ufca_ik/"
+license: MIT
+keywords:
+  - inverse kinematics
+  - 6R manipulator
+  - robot arm
+  - robotics
+  - all solutions
+  - algebraic elimination
+preferred-citation:
+  type: unpublished
+  title: "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators"
+  authors:
+    - family-names: Wan
+      given-names: Weiwei
+    - family-names: Harada
+      given-names: Kensuke
+  year: 2026
+  url: "https://github.com/wanweiwei07/ufca_ik"
+  notes: "Preprint"

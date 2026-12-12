@@ -1,0 +1,28 @@
+{
+  "name": "ufca-ik",
+  "version": "0.1.0",
+  "description": "All inverse kinematics solutions of any 6R manipulator: unified, fast, and complete algebraic inverse kinematics",
+  "type": "module",
+  "main": "./ufca_ik/ufca_ik.js",
+  "exports": "./ufca_ik/ufca_ik.js",
+  "files": [
+    "ufca_ik/ufca_ik.js"
+  ],
+  "keywords": [
+    "inverse-kinematics",
+    "ik",
+    "6r",
+    "manipulator",
+    "robot-arm",
+    "robotics",
+    "kinematics",
+    "urdf"
+  ],
+  "author": "Weiwei Wan and Kensuke Harada",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wanweiwei07/ufca_ik.git"
+  },
+  "homepage": "https://wanweiwei07.github.io/ufca_ik/"
+}

@@ -2,3 +2,7 @@ __pycache__/
 *.dll
 *.so
 *.pyc
+build/
+dist/
+*.egg-info/
+*.tgz

@@ -7,7 +7,10 @@
 import ctypes
 import os
 import numpy as np
-import ufca_ik as _u
+try:
+    from . import ufca_ik as _u               # installed as a package
+except ImportError:
+    import ufca_ik as _u                      # used as a file next to ufca_ik.py
 
 _lib = ctypes.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpp", "ufca_ik.dll" if os.name == "nt" else "libufca_ik.so"))
 _dp = ctypes.POINTER(ctypes.c_double)

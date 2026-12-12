@@ -13,7 +13,7 @@ The solver returns **all** inverse kinematics solutions of a six-revolute (6R) m
 - **Complete.** In experiments on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15
   commercial arms, the solver finds every solution of a multistart numerical reference.
 
-Paper: [ufca_ik.pdf](ufca_ik.pdf)
+Paper: [ufca_ik.pdf](https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf)
 
 Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufca_ik/
 
@@ -21,7 +21,11 @@ Project page with live 3-D views of all solutions for fifteen commercial arms: h
 
 The solver has three implementations, each in a single file.
 
-Python (NumPy only):
+Python (NumPy only). Copy the file `ufca_ik/ufca_ik.py` into a project, or install the package:
+
+```
+pip install git+https://github.com/wanweiwei07/ufca_ik.git
+```
 
 ```python
 import numpy as np
@@ -35,7 +39,8 @@ print(len(Q), ik.residual(Q, T).max())
 ik7 = UfcaIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held
 ```
 
-Run `python example.py` in `ufca_ik/` for three complete examples.
+The files in `robots/` are in the folder `ufca_ik/` of this repository. Run `python example.py` in that folder for
+three complete examples.
 
 C++ (standard library only), called from Python through a small wrapper:
 
@@ -46,7 +51,7 @@ g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufca_ik.so cpp/ufca_ik.
 ```
 
 ```python
-from ufca_ik_c import UfcaIKC
+from ufca_ik_c import UfcaIKC                             # with the installed package: from ufca_ik import UfcaIKC
 ik = UfcaIKC.from_urdf("robots/ur3e.urdf")
 Q = ik.ik(T)
 ```
@@ -74,8 +79,50 @@ const Q = ik.ik(T);                                       // array of 6-vectors
 | `ufca_ik/ufca_ik.js` | JavaScript implementation (class `UfcaIK`) |
 | `ufca_ik/example.py` | A DH robot, a URDF robot, and a seven-axis arm with one joint held |
 | `ufca_ik/robots/` | Kinematics-only URDF files of commercial arms used in the experiments |
+| `benchmark/` | Benchmark sets A, B1, and B2 with all solutions, and the script that scores a solver |
 | `ufca_ik.pdf` | The paper |
 | `index.html`, `assets/`, `data/`, `img/` | The project page |
+| `pyproject.toml`, `package.json` | Descriptions of the package for pip and npm |
+| `CITATION.cff`, `llms.txt` | Citation data, and a summary of the project for language models |
+
+## Benchmark sets
+
+The manipulators and targets of sets A and B of the paper are provided as benchmark sets for solvers that return
+all IK solutions. Each package contains the DH parameters and a URDF file of every manipulator, the target poses,
+and all known solutions of every target.
+
+| Package | Manipulators | Targets | Solutions |
+|---|---|---|---|
+| [set_A.zip](https://wanweiwei07.github.io/ufca_ik/benchmark/set_A.zip) | 2,000 random manipulators without special geometry | 20,000 | 71,096 |
+| [set_B1.zip](https://wanweiwei07.github.io/ufca_ik/benchmark/set_B1.zip) | 635 manipulators that cover skew, intersecting, and parallel adjacent axes | 4,045 | 19,384 |
+| [set_B2.zip](https://wanweiwei07.github.io/ufca_ik/benchmark/set_B2.zip) | 740 manipulators with special parameter values | 740 | 2,938 |
+
+The script `benchmark/evaluate.py` scores a solver on a package.
+
+```
+python benchmark/evaluate.py benchmark/set_A.zip                 # the solver of this repository
+python benchmark/evaluate.py benchmark/set_A.zip results.json    # the output of any other solver
+```
+
+The formats and the counting rule are described in [benchmark/README.md](https://github.com/wanweiwei07/ufca_ik/blob/main/benchmark/README.md).
+
+## Comparison with public solvers
+
+Three public solvers were run on the benchmark sets. The table gives the number of solutions that each solver
+finds, counted as returned, and the median time per query on a single core. The paper reports the versions, the
+settings, and the details.
+
+| Solver | Set A | Set B1 | Set B2 | Time per query | First query for a new manipulator |
+|---|---|---|---|---|---|
+| This solver, C++ | 71,096 | 19,384 | 2,938 | 26 to 29 µs | 0.36 to 0.38 ms |
+| EAIK 1.2.2 | accepts no manipulator | 3,452 of the 3,698 solutions of the 756 targets that it accepts | 344 of the 370 solutions of the 89 targets that it accepts | 12 to 15 µs | 0.09 ms |
+| IK-Geo, Rust implementation | 2,236 | 6,441 | 964 | 0.3 to 8 ms | none |
+| ssik 9.1.0, compiled solvers | 71,095 | 14,987 | 2,554 | 0.20 to 0.35 ms | 46 to 75 s without a closed form |
+| ssik 9.1.0, solvers in Python | 71,095 | 18,530 | 2,830 | 0.9 to 3.0 ms | 46 to 75 s without a closed form |
+
+The nondegenerate targets have 71,096 solutions in set A, 19,384 in set B1, and 2,938 in set B2. A time range
+gives the medians of the three sets. The times include the call from Python, except for IK-Geo, which is timed
+inside a compiled program. The closed-form families of IK-Geo take about 3 µs.
 
 ## Conventions
 
