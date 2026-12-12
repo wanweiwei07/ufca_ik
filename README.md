@@ -166,6 +166,98 @@ the way of the solvers above.
 
 Targets with a continuum of solutions are outside the scope of the solver, and it does not enumerate them.
 
+## Questions and answers
+
+### Which manipulators does the solver handle?
+
+It handles every serial manipulator with six revolute joints (6R), whatever its geometry. The arm does not need a
+spherical wrist, parallel axes, or intersecting axes. A seven-axis arm is solved with one joint held at a given angle.
+The manipulator is given by its DH parameters, by a URDF file, or by its link transforms.
+
+### Does it work for arms without a spherical wrist, such as the FANUC CRX and the Universal Robots arms?
+
+Yes. The solver uses the same computation for every 6R arm, so the wrist does not have to be spherical. The Universal
+Robots arms have three parallel axes instead of a spherical wrist. The FANUC CRX has neither a spherical wrist nor
+three parallel axes, so the classical closed-form solutions do not cover it. The solver returns all inverse kinematics
+solutions of the UR3e in 27 µs and of the CRX-5iA, which has up to 16 solutions for one target, in 31 µs.
+
+### How does it differ from IKFast, IK-Geo, EAIK, and ssik?
+
+These solvers prepare each manipulator before the first query. IKFast derives a closed-form solver symbolically and
+generates C++ code for it. EAIK and IK-Geo classify the manipulator and solve it by geometric subproblems, and IK-Geo
+searches over one or two joint angles if no closed form exists. ssik classifies the manipulator and generates code.
+This solver does not classify the manipulator, derives nothing symbolically, and generates no code, so the first query
+for a new manipulator takes about 0.4 ms.
+
+On the benchmark sets, this solver finds every known solution of every manipulator, which none of EAIK, IK-Geo, and
+ssik does. For a manipulator with a closed form, a closed-form solver can be faster. EAIK takes 12 to 15 µs on the
+manipulators that it accepts, and this solver takes 26 to 29 µs. The details are given under [Differences from
+existing solvers](https://wanweiwei07.github.io/ufca_ik/#families) and [Comparison with public
+solvers](#comparison-with-public-solvers).
+
+### How do I solve a robot from a URDF file?
+
+Install the package with `pip install ufca-ik`. The solver reads the chain of revolute joints from the file and merges
+the fixed joints.
+
+```python
+from ufca_ik import UfcaIKC                  # compiled C++.  UfcaIK is the NumPy implementation with the same calls
+
+ik = UfcaIKC.from_urdf("my_robot.urdf")      # the chain from the root link to the last link
+Q = ik.ik(T)                                 # T: 4 x 4 target pose of the last link.  Q: (n, 6), all solutions
+```
+
+If the file holds more than one chain, the two ends of the chain are named with the arguments `base_link` and
+`tip_link`.
+
+### How do I solve a seven-axis arm?
+
+Hold one joint at a chosen angle. The other six joints then form a 6R arm, and the solver returns all their solutions.
+Any of the seven joints can be held. Repeating the query for several angles of the held joint covers the redundancy of
+the arm.
+
+```python
+ik7 = UfcaIKC.from_urdf("my_arm7.urdf", locked={"joint3": 0.4})      # joint3 is held at 0.4 rad
+Q = ik7.ik(T)                                                        # (n, 6): the angles of the six free joints
+```
+
+### Does the solver apply joint limits?
+
+No. It returns every solution of the kinematic equations, with each angle in [-pi, pi). The solutions outside the
+limits of a robot are removed afterwards. For a joint whose range is larger than one turn, the same angle plus or
+minus one turn is a further solution.
+
+```python
+Q = Q[((Q >= lower) & (Q <= upper)).all(axis=1)]      # lower, upper: the limits of the six joints in radians
+```
+
+### How fast is it?
+
+The C++ implementation returns all solutions of a target in 23 µs for general geometry and in 27 to 42 µs for
+commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first query for a new manipulator
+takes about 0.4 ms, because nothing is derived or compiled for it. The Python implementation, which needs only NumPy,
+takes 1.5 to 2.5 ms.
+
+### Does it find all solutions?
+
+The solver is designed to return every isolated solution, that is, every solution that is not part of a continuum. A
+6R manipulator has at most 16 of them for one target. In the experiments of the paper, the solver finds every solution
+of a multistart numerical reference on 2,000 random manipulators, on 1,375 manipulators with special geometry, and on
+15 commercial arms. The paper conjectures that the fallback of the solver fails only for targets with infinitely many
+solutions. No exception was found in the experiments.
+
+### What happens at a singular target?
+
+A target with infinitely many solutions is reported as degenerate, and its solutions are not enumerated. An example is
+the wrist singularity of an arm with a spherical wrist, at which two wrist axes coincide and only a combination of
+their two angles is determined. The solver reports such a target in the entry `regular` of a dictionary.
+
+```python
+info = {}
+Q = ik.ik(T, info)
+print(info["regular"])        # False if the target was reported as degenerate
+```
+
 ## Citation
 
 ```bibtex
