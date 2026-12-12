@@ -140,15 +140,15 @@
 </section>
 
 <section id="families">
-  <h2>Solver families</h2>
+  <h2>Related work</h2>
   <p>
-    Existing solvers for six-axis arms achieve at most two of the three properties. The table lists the solver
-    families with the geometries that they accept, the solutions that they return, and the preparation that they
-    require for each robot.
+    Existing solvers for six-axis arms achieve at most two of the three properties. The table compares
+    them with the solver of this paper by the geometries that they accept, the solutions that they return, and
+    the preparation that they require for each robot.
   </p>
   <div class="table-wrap">
   <table>
-    <thead><tr><th>Family</th><th>Type</th><th>Geometry</th><th>Guess</th><th>Returns</th><th>Preparation per robot</th><th>Special geometry</th></tr></thead>
+    <thead><tr><th>Solver</th><th>Type</th><th>Geometry</th><th>Guess</th><th>Returns</th><th>Preparation per robot</th><th>Special geometry</th></tr></thead>
     <tbody>
       <tr><td>Pieper, subproblems</td><td>Analytic (closed form)</td><td>Special only</td><td>No</td><td>All</td><td>Derivation per family</td><td>Required</td></tr>
       <tr><td><a href="https://github.com/rdiankov/openrave">IKFast</a></td><td>Analytic (generated code)</td><td>Solvable families</td><td>No</td><td>All</td><td>Generated code</td><td>Required</td></tr>
