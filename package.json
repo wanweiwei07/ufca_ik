@@ -1,6 +1,6 @@
 {
   "name": "ufca-ik",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "All inverse kinematics solutions of any 6R manipulator: unified, fast, and complete algebraic inverse kinematics",
   "type": "module",
   "main": "./ufca_ik/ufca_ik.js",

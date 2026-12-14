@@ -9,6 +9,11 @@
 //   const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);   // 4x4 as nested arrays
 //   const Q = ik.ik(T);                                   // all solutions, angles in [-pi, pi)
 //
+// Lengths are in meters and angles in radians.  An arm whose six link offsets add up to more than 50 is taken to be
+// given in millimeters: the arm and every target are then converted to meters inside (fk and residual keep the
+// unit of the arm).  Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are one
+// solution and are returned once.
+//
 // Outline
 //   0. The loop-closure equation can be written starting from any joint.  Starting at joint k + 1 gives a chain
 //      G1 .. G6 of the same form whose joints 3, 4, 5 are the RETAINED joints (original joints k+3, k+4, k+5,
@@ -32,7 +37,8 @@
 
 const PI = Math.PI, TAU = 2 * PI;
 const MAXR = 28;                                   // rows of the merged system (12 in general, more when a right-hand side loses rank)
-const MAXSOL = 64, MAXOUT = 32;
+const MAXSOL = 64, MAXOUT = 32;                    // pairs (q3, q5) read at one root q4; solutions returned
+const MAXC = 640;                                  // candidates of one target: 24 roots q4 x 13 pairs x 2 values of q2 at most
 const ROOT_TOL = 2e-3, SING_TOL = 1e-3;            // loose: every candidate is refined and its pose is checked
 const DELTAS = [0.6435, 2.2143, -1.3101, -2.8274]; // reference angles, tried in turn
 const KORDER = [0, 5, 4, 1, 3, 2];                 // sets of retained joints in order of cost: no / one / two left sides depend on the target
@@ -370,8 +376,8 @@ function makeChain(rb, k, T, c) {
   c.k = k;
   for (let i = 0; i < 6; i++) {
     let j = k + i;
-    if (j === 5) { invRigid(T, _c1); mul44(rb.Fs[5], _c1, _c2); mul44(_c2, rb.B, c.gt); invRigid(c.gt, c.gti); c.G[i] = c.gt; c.Gi[i] = c.gti; }
-    else { if (j > 5) j -= 6; c.G[i] = rb.Fs[j]; c.Gi[i] = rb.Fi[j]; }
+    if (j === 5) { invRigid(T, _c1); mul44(rb._Fm[5], _c1, _c2); mul44(_c2, rb._Bm, c.gt); invRigid(c.gt, c.gti); c.G[i] = c.gt; c.Gi[i] = c.gti; }
+    else { if (j > 5) j -= 6; c.G[i] = rb._Fm[j]; c.Gi[i] = rb.Fi[j]; }
   }
 }
 
@@ -701,7 +707,7 @@ function complete(c, W, t3, t4, t5, Q, cnt) {
       q2s[nq++] = Math.atan2(al * e01 + rt * e11, al * e00 + rt * e10);
     }
   }
-  for (let i = 0; i < nq && cnt < MAXSOL; i++) {
+  for (let i = 0; i < nq && cnt < MAXC; i++) {
     rzLeft(Math.cos(q2s[i]), Math.sin(q2s[i]), V, tmp); mul44(F1, tmp, Y);
     const yu0 = Y[2], yu1 = Y[6], yp0 = Y[3], yp1 = Y[7];
     const a1 = Math.atan2(yu0 * wu1 - yu1 * wu0 + yp0 * wp1 - yp1 * wp0, yu0 * wu0 + yu1 * wu1 + yp0 * wp0 + yp1 * wp1);
@@ -719,7 +725,7 @@ function complete(c, W, t3, t4, t5, Q, cnt) {
 // residual.  st.jcond: condition number of J^T J at the last step.
 const _pM = f64(16), _pT = f64(16), _wax = f64(18), _org = f64(18), _pr = f64(12), _pJ = f64(72), _pN = f64(36), _pX = f64(42);
 function polish(rb, T, q) {
-  const M = _pM, tmp = _pT, wax = _wax, org = _org, r = _pr, J = _pJ, N = _pN, X = _pX, B = rb.B, Fs = rb.Fs;
+  const M = _pM, tmp = _pT, wax = _wax, org = _org, r = _pr, J = _pJ, N = _pN, X = _pX, B = rb._Bm, Fs = rb._Fm;
   let res = 1e300;
   for (let it = 0; it < 31; it++) {                                   // 7 steps; more only while the pose is not yet met
     for (let i = 0; i < 16; i++) M[i] = B[i];
@@ -764,10 +770,12 @@ function polish(rb, T, q) {
 }
 
 // ---------------------------------------------------------------- all solutions for one target
-const _th4 = f64(24), _t3 = f64(MAXSOL + 1), _t5 = f64(MAXSOL + 1), _cand = f64(MAXSOL * 6), _q = f64(6);
+const _th4 = f64(24), _t3 = f64(MAXSOL + 1), _t5 = f64(MAXSOL + 1), _cand = f64(MAXC * 6), _q = f64(6);
+const _Tm = f64(16), _rs = f64(MAXOUT);                               // the target in meters; pose residual of each solution kept
 const last = { regular: false, rows: 0, rootsQ4: 0, candidates: 0, path: 16, kept: 0 };
-function solve(rb, T, Qout) {                                         // T: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
-  const th4 = _th4, t3 = _t3, t5 = _t5, cand = _cand, q = _q, ks = rb.triples, nl = ks.length;
+function solve(rb, Tgiven, Qout) {                                    // Tgiven: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
+  const th4 = _th4, t3 = _t3, t5 = _t5, cand = _cand, q = _q, rs = _rs, ks = rb.triples, nl = ks.length;
+  const T = _Tm; T.set(Tgiven); T[3] *= rb.unit; T[7] *= rb.unit; T[11] *= rb.unit;   // the target in meters
   let regular = false, n4 = 0, kk = 0;
   wk.path = 16; wk.n = 0;
   for (let i = 0; i < nl && !regular; i++) {                          // the first set of retained joints with a regular 16 x 16 problem
@@ -800,16 +808,19 @@ function solve(rb, T, Qout) {                                         // T: 16 n
   for (let i = 0; i < nc; i++) {
     for (let j = 0; j < 6; j++) q[(kk + j) % 6] = cand[i * 6 + j];    // back to the original numbering of the joints
     st.jcond = 0;
-    if (!(polish(rb, T, q) < rb.tol)) continue;
+    const res = polish(rb, T, q);
+    if (!(res < rb.tol)) continue;                                    // not converged on the target: no solution
     if (st.jcond > 1e14) st.cont = true;                              // a solution with a singular Jacobian: the target is not regular
     for (let j = 0; j < 6; j++) q[j] = wrap(q[j]);
-    let dup = false;
-    for (let s = 0; s < ns && !dup; s++) {
+    let same = -1;                                                    // a solution already kept that is closer than 1e-5 rad
+    for (let s = 0; s < ns && same < 0; s++) {
       let d2 = 0;
       for (let j = 0; j < 6; j++) { const d = wrap(q[j] - Qout[s * 6 + j]); d2 += d * d; }
-      dup = d2 < 1e-8;
+      if (d2 < 1e-10) same = s;
     }
-    if (!dup && ns < MAXOUT) { for (let j = 0; j < 6; j++) Qout[ns * 6 + j] = q[j]; ns++; }
+    if (same >= 0) {                                                  // the more accurate of the two
+      if (res < rs[same]) { for (let j = 0; j < 6; j++) Qout[same * 6 + j] = q[j]; rs[same] = res; }
+    } else if (ns < MAXOUT) { for (let j = 0; j < 6; j++) Qout[ns * 6 + j] = q[j]; rs[ns] = res; ns++; }
   }
   last.regular = regular && !st.cont; last.rows = wk.n; last.rootsQ4 = n4; last.candidates = nc; last.path = wk.path; last.kept = kk;
   return ns;
@@ -841,6 +852,7 @@ function frameOnAxis(o, h) {                                          // a frame
   return G;
 }
 function toM4(T) { return T.length === 16 ? Float64Array.from(T) : Float64Array.from(T.flat()); }
+function inMeters(M, unit) { const C = Float64Array.from(M); C[3] *= unit; C[7] *= unit; C[11] *= unit; return C; }
 function toNested(M) { return [0, 1, 2, 3].map(i => Array.from(M.subarray(4 * i, 4 * i + 4))); }
 
 function chainToBF(elems, locked) {
@@ -909,11 +921,17 @@ class UfcaIK {
   // Build it with UfcaIK.fromDH, UfcaIK.fromURDF, UfcaIK.fromElements, or from B and F1..F6
   // (4x4 rigid transforms as nested arrays or 16 numbers, row-major).  The constructor prepares the robot:
   // the left sides that do not depend on the target, and the sets of retained joints (this.triples).
-  constructor(B, Fs, { tol = 1e-8, jointNames = null } = {}) {
+  // tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged).
+  constructor(B, Fs, { tol = 1e-12, jointNames = null } = {}) {
     this.B = toM4(B);
     this.Fs = Fs.map(toM4);
     if (this.Fs.length !== 6) throw new Error('UfcaIK needs F1..F6');
-    this.Fi = this.Fs.map(inv4);
+    let size = 0;                                                     // sum of the lengths of the six link offsets
+    for (const F of this.Fs) size += Math.hypot(F[3], F[7], F[11]);
+    this.unit = size > 50 ? 1e-3 : 1;                                 // no arm is 50 m long: the lengths are in millimeters
+    this._Bm = inMeters(this.B, this.unit);                           // the chain in meters
+    this._Fm = this.Fs.map(F => inMeters(F, this.unit));
+    this.Fi = this._Fm.map(inv4);
     this.tol = tol;
     this.jointNames = jointNames;
     this.Lk = [];                                                     // [arrangement A, arrangement B] for each set of retained joints
@@ -929,8 +947,8 @@ class UfcaIK {
     this.triples = [];
     const Ts = [];
     for (let t = 0; t < 3; t++) {
-      const M = Float64Array.from(this.B), tmp = f64(16);
-      for (let j = 0; j < 6; j++) { const a = SELQ[6 * t + j]; rzLeft(Math.cos(a), Math.sin(a), this.Fs[j], tmp); mul44(M, tmp, M); }
+      const M = Float64Array.from(this._Bm), tmp = f64(16);
+      for (let j = 0; j < 6; j++) { const a = SELQ[6 * t + j]; rzLeft(Math.cos(a), Math.sin(a), this._Fm[j], tmp); mul44(M, tmp, M); }
       Ts.push(M);
     }
     for (const k of KORDER) {

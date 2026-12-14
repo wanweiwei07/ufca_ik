@@ -8,6 +8,10 @@ its transforms.  Arms with more than six revolute joints are solved with the ext
 
     FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6, each joint turning about the z axis of its frame.
 
+Lengths are in meters and angles in radians.  An arm whose six link offsets add up to more than 50 is taken to be given in
+millimeters: the arm and every target are then converted to meters inside (fk and residual keep the unit of the arm).
+Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are one solution and are returned once.
+
     ik = UfcaIK.from_dh(d, a, alpha)          # or UfcaIK.from_urdf(path), UfcaIK(B, [F1, ..., F6])
     Q = ik.ik(T)                                 # (n, 6): all solutions for the 4x4 target pose T
 
@@ -160,12 +164,23 @@ def _q14(M):
     return np.concatenate([l, p, pp[..., None], pl[..., None], px, pp[..., None] * l - 2 * pl[..., None] * p], -1)
 
 
-def _unique(qs, tol=1e-4):
-    out = []
-    for q in qs:
-        if all(np.linalg.norm(_wrap(q - u)) > tol for u in out):
-            out.append(q)
+def _unique(qs, res=None, tol=1e-5):
+    """qs without repetitions: of the configurations closer than tol one is kept, the one with the smallest residual
+    in res (the first one when res is not given), at the place of the first"""
+    out, best = [], []
+    for i, q in enumerate(qs):
+        r = 0.0 if res is None else res[i]
+        for j, u in enumerate(out):
+            if np.linalg.norm(_wrap(q - u)) <= tol:
+                if r < best[j]: out[j], best[j] = q, r
+                break
+        else:
+            out.append(q); best.append(r)
     return out
+
+
+def _in_meters(M, unit):
+    M = np.array(M, float); M[..., :3, 3] *= unit; return M
 
 
 def _chain_to_BF(elems, locked):
@@ -307,12 +322,16 @@ def _left_B(Gi):
 
 
 class UfcaIK:
-    def __init__(self, B, Fs, tol=1e-8, kept=None, seed=0):
-        """kept: None (choose automatically) or the index k of a kept triple, joints (k+3, k+4, k+5) counted cyclically"""
+    def __init__(self, B, Fs, tol=1e-12, kept=None, seed=0):
+        """kept: None (choose automatically) or the index k of a kept triple, joints (k+3, k+4, k+5) counted cyclically;
+        tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged)"""
         self.B, self.Fs, self.tol = np.asarray(B, float), [np.asarray(F, float) for F in Fs], tol
-        self.Fi = [np.linalg.inv(x) for x in self.Fs]; self._L = {}
+        size = sum(np.linalg.norm(F[:3, 3]) for F in self.Fs)          # sum of the lengths of the six link offsets
+        self.unit = 1e-3 if size > 50 else 1.0                          # no arm is 50 m long: the lengths are in millimeters
+        self._Bm, self._Fm = _in_meters(self.B, self.unit), [_in_meters(F, self.unit) for F in self.Fs]
+        self.Fi = [np.linalg.inv(x) for x in self._Fm]; self._L = {}
         for k in range(6):                                             # left sides that do not depend on the target
-            G = self.Fs[k:5] + [None] + self.Fs[:k]; Gi = self.Fi[k:5] + [None] + self.Fi[:k]
+            G = self._Fm[k:5] + [None] + self._Fm[:k]; Gi = self.Fi[k:5] + [None] + self.Fi[:k]
             self._L[k] = (_left_A(G) if k not in (1, 2, 3) else None, _left_B(Gi) if k not in (2, 3, 4) else None)
         self.triples = list(_ORDER) if kept is None else [kept]
         self._free = kept is None                                       # the 24 x 24 path may choose among the six triples
@@ -331,12 +350,12 @@ class UfcaIK:
 
     # ------------------------------------------------------------------ step 0 / 5: the kept triple
     def chain(self, k, T):
-        """the loop started at joint k + 1: link transforms G1 .. G6; the target sits in G[5 - k]"""
-        return self.Fs[k:5] + [self.Fs[5] @ np.linalg.inv(T) @ self.B] + self.Fs[:k]
+        """the loop started at joint k + 1: link transforms G1 .. G6; the target (in meters) sits in G[5 - k]"""
+        return self._Fm[k:5] + [self._Fm[5] @ np.linalg.inv(T) @ self._Bm] + self._Fm[:k]
 
     def _select(self, seed, trials=3):
         """order the kept triples: those whose 16 x 16 pencil is regular on random targets first (cheapest first)"""
-        rng = np.random.default_rng(seed); Ts = self.fk(rng.uniform(-np.pi, np.pi, (trials, 6))); good = []
+        rng = np.random.default_rng(seed); Ts = _fk_batch(rng.uniform(-np.pi, np.pi, (trials, 6)), self._Fm, self._Bm); good = []
         for k in _ORDER:
             if all(self.roots_q4_16(self.equations(self.chain(k, T), k)[0])[1] for T in Ts): good.append(k)
         self.triples = good                                            # may be empty: then only the 24 x 24 path is used
@@ -473,18 +492,20 @@ class UfcaIK:
 
     # ------------------------------------------------------------------ refinement, check of the pose, all solutions
     def refine(self, Q, T):
-        Q = _polish_batch(Q, self.Fs, self.B, T); res = np.abs(_pose_res_batch(Q, self.Fs, self.B, T)).max(1)
+        """Newton steps on the candidates Q for the target T (in meters); those that converge are the solutions"""
+        Fs, B = self._Fm, self._Bm
+        Q = _polish_batch(Q, Fs, B, T); res = np.abs(_pose_res_batch(Q, Fs, B, T)).max(1)
         slow = res >= 1e-12                                             # inaccurate candidates (nearly multiple roots): more steps
         if slow.any():
-            Q[slow] = _polish_batch(Q[slow], self.Fs, self.B, T, iters=24); res[slow] = np.abs(_pose_res_batch(Q[slow], self.Fs, self.B, T)).max(1)
-        Q = Q[res < self.tol]
+            Q[slow] = _polish_batch(Q[slow], Fs, B, T, iters=24); res[slow] = np.abs(_pose_res_batch(Q[slow], Fs, B, T)).max(1)
+        keep = res < self.tol; Q, res = Q[keep], res[keep]              # not converged on the target: no solution
         if len(Q):                                                      # a solution with a singular Jacobian (a multiple solution
-            sv = np.linalg.svd(_res_jac_batch(Q, self.Fs, self.B, T)[1], compute_uv=False)        # or a point of a continuum):
+            sv = np.linalg.svd(_res_jac_batch(Q, Fs, B, T)[1], compute_uv=False)                  # or a point of a continuum):
             if (sv[:, -1] < 1e-7 * sv[:, 0]).any(): self._continuum = True                           # the target is not regular
-        return np.array(_unique([_wrap(q) for q in Q])).reshape(-1, 6)
+        return np.array(_unique([_wrap(q) for q in Q], res)).reshape(-1, 6)
 
     def ik(self, T, info=None):
-        T = np.asarray(T, float); path = 16; ok = False; th4 = np.zeros(0); self._continuum = False
+        T = _in_meters(T, self.unit); path = 16; ok = False; th4 = np.zeros(0); self._continuum = False
         tries = self.triples + ([j for j in _ORDER if j not in self.triples] if self._free else [])
         for k in tries:                                                 # the first triple with a regular 16 x 16 pencil: the
             G = self.chain(k, T); R, W = self.equations(G, k); th4, ok = self.roots_q4_16(R)   # kept ones, then the others

@@ -8,6 +8,10 @@
 //   ufcaik_bench(robot, Ts, n, reps, nsol)    seconds for reps * n solves (timed inside)
 //   ufcaik_solve_batch(robot, Ts, n, Q, cnt, nthreads)   many targets on several threads
 //
+// Lengths are in meters and angles in radians.  An arm whose six link offsets add up to more than 50 is taken to be
+// given in millimeters: the arm and every target are then converted to meters inside.  Two joint vectors closer than
+// 1e-5 rad (norm of the six joint differences) are one solution and are returned once.
+//
 // Build (MinGW):  g++ -O3 -march=native -shared -static -o ufca_ik.dll ufca_ik.cpp
 #include <cmath>
 #include <cstring>
@@ -25,7 +29,8 @@
 namespace {
 const double PI = 3.14159265358979323846;
 const int MAXR = 28;                       // rows of the merged system (12 in general, more when a right side loses rank)
-const int MAXSOL = 64;
+const int MAXSOL = 64;                     // pairs (q3, q5) read at one root q4
+const int MAXC = 640;                      // candidates of one target: 24 roots q4 x 13 pairs x 2 values of q2 at most
 const double DELTAS[4] = {0.6435, 2.2143, -1.3101, -2.8274};
 const double ROOT_TOL = 2e-3, SING_TOL = 1e-3;   // loose: every candidate is refined and its pose is checked
 int g_stage = 99;                         // for profiling: stop after this step
@@ -44,7 +49,8 @@ struct Robot {
     double G[12 * 2 * MAXR], G3[3 * MAXR]; // fixed generic matrices for the compression to square
     double G8[8 * MAXR];
     double CG[3], SG[3], D3[9];
-    double tol;
+    double tol;                            // largest pose residual of a returned solution
+    double unit;                           // 1, or 1e-3 when the lengths were given in millimeters (B, F are in meters)
 };
 
 // ---------------------------------------------------------------- 4x4 helpers
@@ -604,7 +610,7 @@ int complete(const Chain& ch, const double* W, double t3, double t4, double t5, 
         double al = pb / n0, h = 1 - al * al;
         if (h >= -1e-9) { double rt = std::sqrt(std::max(h, 0.0)); for (int sg = -1; sg <= 1; sg += 2) q2s[nq++] = std::atan2(al * e0[1] + sg * rt * e1[1], al * e0[0] + sg * rt * e1[0]); }
     }
-    for (int i = 0; i < nq && cnt < MAXSOL; i++) {
+    for (int i = 0; i < nq && cnt < MAXC; i++) {
         double Y[16]; rz_left(std::cos(q2s[i]), std::sin(q2s[i]), V, tmp); mul44(F1, tmp, Y);
         double yu[2] = {Y[2], Y[6]}, yp[2] = {Y[3], Y[7]};
         double q1 = std::atan2(yu[0] * wu[1] - yu[1] * wu[0] + yp[0] * wp[1] - yp[1] * wp[0], yu[0] * wu[0] + yu[1] * wu[1] + yp[0] * wp[0] + yp[1] * wp[1]);
@@ -653,7 +659,7 @@ double polish(const Robot& rb, const double* T, double* q, double* jcond) {   //
     return res;
 }
 
-int solve(const Robot& rb, const double* T, double* Qout, int* info) {
+int solve_meters(const Robot& rb, const double* T, double* Qout, int* info) {   // all solutions; the target in meters
     Work wk; Chain ch; double th4[24]; bool regular = false; int n4 = 0, kk = 0; wk.path = 16; wk.n = 0;
     int list[6], nl = 0;
     if (g_kept >= 0) list[nl++] = g_kept; else for (int i = 0; i < rb.nk; i++) list[nl++] = rb.ks[i];
@@ -689,7 +695,7 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info) {
     }
     if (g_stage < 2) return wk.n;
     if (g_stage < 3) return n4;
-    double cand[MAXSOL * 6]; int nc = 0; bool cont = false;
+    double cand[MAXC * 6]; int nc = 0; bool cont = false;
     for (int i = 0; i < n4; i++) {
         double t3[MAXSOL + 1], t5[MAXSOL + 1]; bool sure = false; int k = g_fast ? fast_linear(wk, th4[i], t3, t5, &sure) : 0;
         if (!sure) k += roots_q3q5(rb, wk, th4[i], t3 + k, t5 + k, &cont);
@@ -697,31 +703,49 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info) {
         for (int j = 0; j < k; j++) nc = complete(ch, wk.W, t3[j], th4[i], t5[j], cand, nc, &cont);
     }
     if (g_stage < 5) return nc;
-    int ns = 0;
+    int ns = 0; double rs[32];                                             // pose residual of each solution kept so far
     for (int i = 0; i < nc; i++) {
         double q[6];
         for (int j = 0; j < 6; j++) q[(kk + j) % 6] = cand[i * 6 + j];     // back to the original numbering of the joints
-        double jc = 0;
-        if (polish(rb, T, q, &jc) >= rb.tol) continue;
+        double jc = 0, res = polish(rb, T, q, &jc);
+        if (res >= rb.tol) continue;                                           // not converged on the target: no solution
         if (jc > 1e14) cont = true;                                            // a solution with a singular Jacobian: the target is not regular
         for (int j = 0; j < 6; j++) q[j] = wrap(q[j]);
-        bool dup = false;
-        for (int s = 0; s < ns && !dup; s++) {
+        int same = -1;                                                         // a solution already kept that is closer than 1e-5 rad
+        for (int s = 0; s < ns && same < 0; s++) {
             double d2 = 0; for (int j = 0; j < 6; j++) { double d = wrap(q[j] - Qout[s * 6 + j]); d2 += d * d; }
-            dup = d2 < 1e-8;
+            if (d2 < 1e-10) same = s;
         }
-        if (!dup && ns < 32) { std::memcpy(Qout + ns * 6, q, 6 * sizeof(double)); ns++; }
+        if (same >= 0) { if (res < rs[same]) { std::memcpy(Qout + same * 6, q, 6 * sizeof(double)); rs[same] = res; } }   // the more accurate of the two
+        else if (ns < 32) { std::memcpy(Qout + ns * 6, q, 6 * sizeof(double)); rs[ns] = res; ns++; }
     }
     if (info) { info[0] = (regular && !cont) ? 1 : 0; info[1] = wk.n; info[2] = n4; info[3] = nc; info[4] = wk.path; info[5] = kk; }
     return ns;
+}
+
+int solve(const Robot& rb, const double* T, double* Qout, int* info) {
+    if (rb.unit == 1.0) return solve_meters(rb, T, Qout, info);
+    double Tm[16]; std::memcpy(Tm, T, sizeof Tm);                          // an arm given in millimeters: the target too
+    for (int r = 0; r < 3; r++) Tm[r * 4 + 3] *= rb.unit;
+    return solve_meters(rb, Tm, Qout, info);
 }
 }  // namespace
 
 API int ufcaik_robot_size() { return (int)sizeof(Robot); }
 
 API void ufcaik_init(const double* B, const double* Fs, void* robot) {
-    Robot& rb = *(Robot*)robot; std::memcpy(rb.B, B, sizeof rb.B); inv_rigid(B, rb.Bi); rb.tol = 1e-8;
-    for (int i = 0; i < 6; i++) { std::memcpy(rb.F[i], Fs + 16 * i, sizeof rb.F[i]); inv_rigid(rb.F[i], rb.Fi[i]); }
+    Robot& rb = *(Robot*)robot; std::memcpy(rb.B, B, sizeof rb.B);
+    rb.tol = 1e-12;                                                            // a candidate is a solution only when the polish has converged
+    double size = 0;                                                           // sum of the lengths of the six link offsets
+    for (int i = 0; i < 6; i++) { const double* t = Fs + 16 * i; size += std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]); }
+    rb.unit = size > 50 ? 1e-3 : 1.0;                                          // no arm is 50 m long: the lengths are in millimeters
+    for (int r = 0; r < 3; r++) rb.B[r * 4 + 3] *= rb.unit;
+    inv_rigid(rb.B, rb.Bi);
+    for (int i = 0; i < 6; i++) {
+        std::memcpy(rb.F[i], Fs + 16 * i, sizeof rb.F[i]);
+        for (int r = 0; r < 3; r++) rb.F[i][r * 4 + 3] *= rb.unit;
+        inv_rigid(rb.F[i], rb.Fi[i]);
+    }
     for (int a = 0; a < 3; a++) { rb.CG[a] = std::cos(2 * PI * a / 3); rb.SG[a] = std::sin(2 * PI * a / 3); rb.D3[a] = 1.0 / 3; rb.D3[3 + a] = 2 * rb.CG[a] / 3; rb.D3[6 + a] = 2 * rb.SG[a] / 3; }
     unsigned long long st = 88172645463325252ULL;                             // xorshift: generic fixed matrices
     auto rnd = [&]() { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (double)(st >> 11) / 9007199254740992.0 * 2 - 1; };

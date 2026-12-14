@@ -161,6 +161,12 @@ the way of the solvers above.
 ## Conventions
 
 - Forward kinematics: `T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6`, each joint turning about the z axis of its frame.
+- Lengths are in meters, and angles are in radians. The targets are given in the same unit of length as the
+  manipulator.
+- A manipulator whose six link offsets add up to more than 50 is taken to be given in millimeters. The solver then
+  converts the manipulator and each target to meters before it solves. The joint angles are the same as for the
+  manipulator in meters. The functions `fk` and `residual` keep the unit in which the manipulator was given.
+- Two joint vectors that are closer than 1e-5 rad are treated as one solution and are returned once.
 - `from_dh(d, a, alpha, theta0=None, modified=False, locked=None, base=None, tool=None)` takes standard DH
   parameters (`A_i = Rz(q_i + theta0_i) Tz(d_i) Tx(a_i) Rx(alpha_i)`) or modified DH parameters (Craig).
 - `from_urdf(path, base_link=None, tip_link=None, locked=None)` reads the chain from `base_link` to `tip_link`.
@@ -291,6 +297,21 @@ info = {}
 Q = ik.ik(T, info)
 print(info["regular"])        # False if the target was reported as degenerate
 ```
+
+## Versions
+
+The paper describes version 0.1.0 (tag `v0.1.0`). Version 0.1.1 returns the same solutions on the three benchmark
+sets in the same time. It differs from version 0.1.0 in five points.
+
+- A candidate is accepted if its pose error is below 1e-12. The threshold was 1e-8, and a few returned solutions
+  had a pose error between the two values.
+- If two candidates converge to the same solution, the more accurate one is returned.
+- The C++ and JavaScript implementations store up to 640 candidates per target instead of 64. With 64, a solution
+  was missed at rare targets.
+- Lengths are expected in meters. A manipulator given in millimeters is detected and converted together with its
+  targets, as described under [Conventions](#conventions).
+- Two joint vectors closer than 1e-5 rad are returned as one solution. The distance was 1e-4 rad, which merged two
+  distinct solutions at rare targets.
 
 ## Citation
 
