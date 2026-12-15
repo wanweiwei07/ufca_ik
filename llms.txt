@@ -30,8 +30,7 @@ ik7 = UfcaIK.from_urdf("arm7.urdf", locked={"joint3": 0.4})   # seven-axis arm w
 
 - [README](https://github.com/wanweiwei07/ufca_ik/blob/main/README.md): installation, quick start in Python, C++, and JavaScript, conventions of the interface, and the method in brief
 - [Project page](https://wanweiwei07.github.io/ufca_ik/): abstract, interactive 3-D views of all solutions for the fifteen commercial arms, results, and the method in four pictures
-- [Paper (PDF)](https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf): the derivation, the proofs, and the experiments
-- [Paper on arXiv](https://arxiv.org/abs/2612.20644): the same paper as arXiv:2612.20644
+- [Paper on arXiv](https://arxiv.org/abs/2612.20644): the derivation, the proofs, and the experiments
 
 ## Code
 

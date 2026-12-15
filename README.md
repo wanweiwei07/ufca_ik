@@ -13,7 +13,7 @@ The solver returns **all** inverse kinematics solutions of a six-revolute (6R) m
 - **Complete.** In experiments on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15
   commercial arms, the solver finds every solution of a multistart numerical reference.
 
-Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644) ([PDF](https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf))
+Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644)
 
 Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufca_ik/
 
@@ -110,7 +110,7 @@ seeds and a timeout of 5 ms.
 | `ufca_ik/example.py` | A DH robot, a URDF robot, and a seven-axis arm with one joint held |
 | `ufca_ik/robots/` | Kinematics-only URDF files of commercial arms used in the experiments |
 | `benchmark/` | Benchmark sets A, B1, and B2 with all solutions, and the script that scores a solver |
-| `ufca_ik.pdf` | The paper |
+| `ufca_ik.pdf` | The paper, the same text as arXiv:2612.20644 |
 | `index.html`, `assets/`, `data/`, `img/` | The project page |
 | `pyproject.toml`, `setup.py`, `package.json` | Descriptions of the package for pip and npm |
 | `CITATION.cff`, `llms.txt` | Citation data, and a summary of the project for language models |

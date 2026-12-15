@@ -26,7 +26,7 @@ classifiers = [
 [project.urls]
 Homepage = "https://wanweiwei07.github.io/ufca_ik/"
 Repository = "https://github.com/wanweiwei07/ufca_ik"
-Paper = "https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf"
+Paper = "https://arxiv.org/abs/2612.20644"
 
 [tool.setuptools]
 packages = ["ufca_ik"]
