@@ -13,7 +13,7 @@ The solver returns **all** inverse kinematics solutions of a six-revolute (6R) m
 - **Complete.** In experiments on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15
   commercial arms, the solver finds every solution of a multistart numerical reference.
 
-Paper: [ufca_ik.pdf](https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf)
+Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644) ([PDF](https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf))
 
 Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufca_ik/
 
@@ -316,12 +316,12 @@ sets in the same time. It differs from version 0.1.0 in five points.
 ## Citation
 
 ```bibtex
-@misc{wan2026ufcaik,
-  author       = {Wan, Weiwei and Harada, Kensuke},
-  title        = {Unified, fast, and complete algebraic inverse kinematics for {6R} manipulators},
-  year         = {2026},
-  howpublished = {\url{https://github.com/wanweiwei07/ufca_ik}},
-  note         = {Preprint}
+@article{wan2026ufcaik,
+  author  = {Wan, Weiwei and Harada, Kensuke},
+  title   = {Unified, fast, and complete algebraic inverse kinematics for {6R} manipulators},
+  journal = {arXiv preprint arXiv:2612.20644},
+  year    = {2026},
+  url     = {https://arxiv.org/abs/2612.20644}
 }
 ```
 

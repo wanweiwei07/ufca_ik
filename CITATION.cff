@@ -21,13 +21,13 @@ keywords:
   - all solutions
   - algebraic elimination
 preferred-citation:
-  type: unpublished
+  type: article
   title: "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators"
   authors:
     - family-names: Wan
       given-names: Weiwei
     - family-names: Harada
       given-names: Kensuke
+  journal: "arXiv preprint arXiv:2612.20644"
   year: 2026
-  url: "https://github.com/wanweiwei07/ufca_ik"
-  notes: "Preprint"
+  url: "https://arxiv.org/abs/2612.20644"

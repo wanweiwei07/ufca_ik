@@ -10,7 +10,7 @@
 - Completeness in the experiments of the paper: every solution of a multistart numerical reference is found on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15 commercial arms.
 - Commercial arms in the experiments: FANUC CRX-5iA, Universal Robots UR3e, DENSO COBOTTA, ABB IRB 140, Kawasaki RS007L, UFACTORY Lite 6, Kinova JACO 2, Kinova Gen3 Lite, Franka Research 3, UFACTORY xArm 7, KUKA LBR iiwa 14, TianJi Marvin M6-S, Kinova Gen3, Flexiv Rizon 4, Flexiv Rizon 10.
 - Limit: a target with a continuum of solutions is reported as degenerate, and its solutions are not enumerated.
-- Paper: Weiwei Wan and Kensuke Harada, "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators", preprint, 2026.
+- Paper: Weiwei Wan and Kensuke Harada, "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators", arXiv:2612.20644, 2026 (https://arxiv.org/abs/2612.20644).
 
 Installation: `pip install ufca-ik`. The package contains the NumPy solver (class `UfcaIK`) and, for Windows, Linux, and macOS, the compiled C++ solver with the same interface (class `UfcaIKC`).
 
@@ -31,6 +31,7 @@ ik7 = UfcaIK.from_urdf("arm7.urdf", locked={"joint3": 0.4})   # seven-axis arm w
 - [README](https://github.com/wanweiwei07/ufca_ik/blob/main/README.md): installation, quick start in Python, C++, and JavaScript, conventions of the interface, and the method in brief
 - [Project page](https://wanweiwei07.github.io/ufca_ik/): abstract, interactive 3-D views of all solutions for the fifteen commercial arms, results, and the method in four pictures
 - [Paper (PDF)](https://wanweiwei07.github.io/ufca_ik/ufca_ik.pdf): the derivation, the proofs, and the experiments
+- [Paper on arXiv](https://arxiv.org/abs/2612.20644): the same paper as arXiv:2612.20644
 
 ## Code
 
