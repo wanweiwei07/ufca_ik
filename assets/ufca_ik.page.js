@@ -806,21 +806,34 @@ function learn(rb, k, passed) {
   if (passed) rb.np[k]++; else rb.nf[k]++;
   if (rb.np[k] + rb.nf[k] >= 64) { rb.np[k] >>= 1; rb.nf[k] >>= 1; }
 }
+// whether set k would qualify with one more failure counted (the counts are left as they are)
+function qualifiesAfterFailure(rb, k) {
+  let a = rb.np[k], b = rb.nf[k] + 1;
+  if (a + b >= 64) { a >>= 1; b >>= 1; }
+  return !(b >= 2 && b * 8 > a + b);
+}
 function roundEven(x) { const r = Math.round(x); return Math.abs(x - Math.trunc(x)) === 0.5 && r % 2 !== 0 ? r - 1 : r; }   // as nearbyint
-function solve(rb, Tgiven, Qout) {                                    // Tgiven: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
+// force16: -2 = the set is chosen from the counts; otherwise this set is tried (-1: none).  meters: the target is in meters
+// already.  A failure of the 16 x 16 try is counted only if the solve ends with the target reported as regular (since version
+// 0.2.2): a degenerate target, one with a continuum of solutions for example, says nothing about the set that was tried.
+function solve(rb, Tgiven, Qout, force16 = -2, meters = false) {      // Tgiven: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
   const th4 = _th4, t3 = _t3, t5 = _t5, cand = _cand, q = _q, rs = _rs, fb = _fb;
-  const T = _Tm; T.set(Tgiven); T[3] *= rb.unit; T[7] *= rb.unit; T[11] *= rb.unit;   // the target in meters
-  let regular = false, n4 = 0, kk = 0;
+  const T = _Tm; T.set(Tgiven);
+  if (!meters) { T[3] *= rb.unit; T[7] *= rb.unit; T[11] *= rb.unit; }   // the target in meters
+  let regular = false, n4 = 0, kk = 0, failed16 = -1;
   wk.path = 16; wk.n = 0;
-  const k16 = firstSet(rb, true);
+  const k16 = force16 >= -1 ? force16 : firstSet(rb, true);
   if (k16 >= 0) {                                                     // the 16 x 16 problem of one set of retained joints
     kk = k16; makeChain(rb, kk, T, ch); equations(rb, ch, wk); n4 = rootsQ4_16(wk, th4); regular = st.regular;
-    learn(rb, kk, regular);
+    if (regular) learn(rb, kk, true); else failed16 = kk;             // a failure is counted at the end, if the target is regular
   }
   if (!regular) {                                                     // it is not regular: the 24 x 24 problem, on the set whose problem
     let nf = 0;                                                       // is the best conditioned (the first good one in the order: the
-    for (let pass = 0; pass < 2; pass++)                              // sets that qualify, then the others)
-      for (let i = 0; i < 6; i++) if (qualifies(rb, KORDER[i]) === (pass === 0)) fb[nf++] = KORDER[i];
+    for (let pass = 0; pass < 2; pass++)                              // sets that qualify, then the others; the set that has just failed
+      for (let i = 0; i < 6; i++) {                                   // stands where it would stand with that failure counted)
+        const k = KORDER[i];
+        if ((k === failed16 ? qualifiesAfterFailure(rb, k) : qualifies(rb, k)) === (pass === 0)) fb[nf++] = k;
+      }
     let bestc = Infinity, bi = 0, lasti = 0;
     for (let i = 0; i < nf; i++) {
       kk = fb[i]; makeChain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = rootsQ4_24(wk, th4); regular = st.regular; lasti = i;
@@ -886,6 +899,7 @@ function solve(rb, Tgiven, Qout) {                                    // Tgiven:
     mg[j] = m;
   }
   last.inside = inside;
+  if (failed16 >= 0 && regular && !st.cont) learn(rb, failed16, false);
   last.regular = regular && !st.cont; last.rows = wk.n; last.rootsQ4 = n4; last.candidates = nc; last.path = wk.path; last.kept = kk;
   return ns;
 }
@@ -1026,12 +1040,17 @@ class UfcaIK {
   settle() {
     // the first counts, from three random targets of the arm itself: the set that a solve would try is tried on them until
     // it has three counted tries.  Optional: the choice of the first solves then does not rest on the caller's targets.
+    // The targets are solved completely, so a failure is counted as in any solve; on an arm whose targets are all degenerate
+    // nothing is counted, and the three targets are tried once.
     let Ts = null;
+    const skipped = [0, 0, 0, 0, 0, 0];                                 // tries of a set that were not counted
     for (let it = 0; it < 18; it++) {
       const k = firstSet(this, false);
       if (k < 0) return;
       const n = this.np[k] + this.nf[k];
       if (n >= 3) return;
+      const at = n + skipped[k];
+      if (at >= 3) return;                                              // the three targets are used up for this set
       if (!Ts) {
         Ts = [];
         for (let t = 0; t < 3; t++) {
@@ -1040,7 +1059,8 @@ class UfcaIK {
           Ts.push(M);
         }
       }
-      makeChain(this, k, Ts[n], ch); equations(this, ch, wk); rootsQ4_16(wk, _th4); learn(this, k, st.regular);
+      solve(this, Ts[at], _Qout, k, true);                              // tries set k and counts as any solve does
+      if (this.np[k] + this.nf[k] === n) skipped[k]++;
     }
   }
 

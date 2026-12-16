@@ -415,7 +415,10 @@ class UfcaIK:
     # Since version 0.2.0 nothing is tested at construction.  For a target, the 16 x 16 problem of ONE set of retained joints is
     # tried; if its rank test fails, the 24 x 24 path is used, which chooses among the six sets by itself.  Which set is tried
     # is decided from the passes and failures that the solves have counted (old counts fade), so a set that keeps failing
-    # gives way to the next one.  The counts only decide which set is tried first, never whether a solution is found.
+    # gives way to the next one.  A failure is counted only when the solve ends with the target reported as regular (since
+    # version 0.2.2): a degenerate target, one with a continuum of solutions for example, can make the problem of a set fail
+    # that passes for the regular targets of the arm.  The counts only decide which set is tried first, never whether a
+    # solution is found.
     def _qualifies(self, k):
         """a set qualifies unless it has failed twice or more and in more than one eighth of its counted tries"""
         f, n = self._nf[k], self._nf[k] + self._np[k]; return not (f >= 2 and f * 8 > n)
@@ -438,18 +441,29 @@ class UfcaIK:
         else: self._nf[k] += 1
         if self._np[k] + self._nf[k] >= 64: self._np[k] //= 2; self._nf[k] //= 2              # old counts fade
 
+    def _qualifies_after_failure(self, k):
+        """whether set k would qualify with one more failure counted (the counts are left as they are)"""
+        a, b = self._np[k], self._nf[k] + 1
+        if a + b >= 64: a //= 2; b //= 2
+        return not (b >= 2 and b * 8 > a + b)
+
     def settle(self):
         """the first counts, from three random targets of the arm itself: the set that a solve would try is tried on them
-        until it has three counted tries.  Optional: the choice of the first solves then does not rest on the caller's targets."""
+        until it has three counted tries.  Optional: the choice of the first solves then does not rest on the caller's targets.
+        The targets are solved completely, so a failure is counted as in any solve; on an arm whose targets are all degenerate
+        nothing is counted, and the three targets are tried once."""
         if not self._free: return
-        Ts = None
+        Ts = None; skipped = [0] * 6                                    # tries of a set that were not counted
         for _ in range(18):
             k = self._first_set()
             if k is None: return
             n = self._np[k] + self._nf[k]
             if n >= 3: return
+            at = n + skipped[k]
+            if at >= 3: return                                          # the three targets are used up for this set
             if Ts is None: Ts = _fk_batch(np.random.default_rng(self._seed).uniform(-np.pi, np.pi, (3, 6)), self._Fm, self._Bm)
-            self._learn(k, self.roots_q4_16(self.equations(self.chain(k, Ts[n]), k)[0])[1])
+            self._solve(Ts[at], None, k)
+            if self._np[k] + self._nf[k] == n: skipped[k] += 1
 
     @property
     def triples(self):
@@ -608,14 +622,22 @@ class UfcaIK:
         return np.array(_unique([_wrap(q) for q in Q], res)).reshape(-1, 6)
 
     def ik(self, T, info=None):
-        T = _in_meters(T, self.unit); path = 16; ok = False; th4 = np.zeros(0); self._continuum = False
-        k = self._first_set(True) if self._free else self._kept
+        return self._solve(_in_meters(T, self.unit), info, self._first_set(True) if self._free else self._kept)
+
+    def _solve(self, T, info, k):
+        """T in meters; k: the set whose 16 x 16 problem is tried (None: the 24 x 24 path at once)"""
+        path = 16; ok = False; th4 = np.zeros(0); self._continuum = False; failed = None
         if k is not None:                                               # the 16 x 16 problem of one set of retained joints
             G = self.chain(k, T); R, W = self.equations(G, k); th4, ok = self.roots_q4_16(R)
-            if self._free: self._learn(k, ok)
-        if not ok:                                                      # its rank test fails: the 24 x 24 path, on the set whose
-            path = 24; best = None                                      # problem is the best conditioned (the first good one in the
-            good = [j for j in _ORDER if self._qualifies(j)]            # order: the sets that qualify, then the others)
+            if self._free:
+                if ok: self._learn(k, True)
+                else: failed = k                                        # counted at the end, if the target is regular
+        if not ok:
+            # Its rank test fails: the 24 x 24 path, on the set whose problem is the best conditioned (the first good one in
+            # the order: the sets that qualify, then the others; the set that has just failed stands where it would stand
+            # with that failure counted).
+            path = 24; best = None
+            good = [j for j in _ORDER if (self._qualifies_after_failure(j) if j == failed else self._qualifies(j))]
             cands = good + [j for j in _ORDER if j not in good] if self._free else [self._kept]
             for k in cands:
                 G = self.chain(k, T); R, W = self.equations(G, k); th4, ok, cn = self.roots_q4_24c(R)
@@ -631,6 +653,9 @@ class UfcaIK:
             Q = np.empty((len(cand), 6)); Q[:, list(range(k, 6)) + list(range(k))] = np.array(cand)  # back to the original numbering
             S = self.refine(Q, T)
             S, inside, margin = self._order(S)                           # a fixed order, whichever set has solved the target
+        # The failure of the 16 x 16 try is counted only now, and only if the target is reported as regular: a degenerate
+        # target (a continuum of solutions, a solution with a singular Jacobian) says nothing about the set that was tried.
+        if failed is not None and ok and not self._continuum: self._learn(failed, False)
         if info is not None: info.update(regular=ok and not self._continuum, rows=len(R), roots_q4=len(th4), path=path, kept=k, inside=inside, margin=margin)
         return S
 

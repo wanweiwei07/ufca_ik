@@ -214,7 +214,9 @@ the way of the solvers above.
    six sets by the conditioning of its problem.
 5. Nothing is tested when a solver object is made. The solver counts how often the rank test passes and fails for
    each set, and it tries the first set that seldom fails. A set that keeps failing therefore gives way to the next
-   one. These counts decide only which set is tried first. They never decide whether a solution is found.
+   one. A failure is counted only if the target is then reported as regular, because a degenerate target can make
+   the test of a good set fail. These counts decide only which set is tried first. They never decide whether a
+   solution is found.
 
 Targets with a continuum of solutions are outside the scope of the solver, and it does not enumerate them.
 
@@ -330,6 +332,14 @@ print(info["regular"])        # False if the target was reported as degenerate
 The paper describes version 0.1.0 (tag `v0.1.0`). The later versions use the mathematics of the paper without change:
 the same equations, the same 16x16 eigenvalue problem, and the same fallback. They change how the set of retained joints
 is selected, how fast a solver object is made, and in which form and order the solutions are returned.
+
+Version 0.2.2 returns the same solutions as version 0.2.1. It changes when a failure of the rank test is counted
+against a set of retained joints. A failure is now counted at the end of the solve, and only if the target is
+reported as regular. A target with infinitely many solutions can make the test fail for a set that passes on the
+regular targets of the manipulator, so such a failure says nothing about the set. In version 0.2.1, a few degenerate
+targets in a row could move the solver to a slower set, or to the fallback for the next 4,096 targets. On the
+Universal Robots UR3e, a regular query after thirteen such targets took 48 microseconds with version 0.2.1 and
+takes 29 microseconds now, which is its normal time.
 
 Version 0.2.1 adds `limits=False`, which sets the joint limits of a URDF file aside.
 

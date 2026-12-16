@@ -15,8 +15,10 @@
 // which chooses among the six sets by itself.  Nothing is tested at construction.  Which set is tried is decided from what the
 // solves have seen: the passes and the failures of each set are counted, and old counts fade.  The set tried is the first one,
 // in a fixed order, that seldom fails; a set that keeps failing gives way to the next one, and when the targets change, the
-// choice follows.  The counts only decide which set is tried first: whatever they hold, every target is solved by a set that
-// passes the test or by the fallback.  The solutions are returned in a fixed order, so that the same target gives the same
+// choice follows.  A failure is counted only when the solve ends with the target reported as regular (since version 0.2.2).
+// A degenerate target, one with a continuum of solutions for example, can make the 16 x 16 problem of a set fail that passes
+// for the regular targets of the arm, so its failure says nothing about the set.  The counts only decide which set is tried
+// first: whatever they hold, every target is solved by a set that passes the test or by the fallback.  The solutions are returned in a fixed order, so that the same target gives the same
 // list whichever set has solved it.
 //
 // Order of the solutions and joint limits.  Without joint limits (ufcaik_set_limits not called) the solutions are ordered by the
@@ -713,35 +715,54 @@ inline void learn(const Robot& rb, int k, bool passed) {
     const int a = rb.np[k].load(std::memory_order_relaxed), b = rb.nf[k].load(std::memory_order_relaxed);
     if (a + b >= 64) { rb.np[k].store(a / 2, std::memory_order_relaxed); rb.nf[k].store(b / 2, std::memory_order_relaxed); }
 }
+// whether triple k would qualify with one more failure counted (the counts are left as they are)
+inline bool qualifies_after_failure(const Robot& rb, int k) {
+    int a = rb.np[k].load(std::memory_order_relaxed), b = rb.nf[k].load(std::memory_order_relaxed) + 1;
+    if (a + b >= 64) { a /= 2; b /= 2; }
+    return !(b >= 2 && b * 8 > a + b);
+}
+
+// The 24 x 24 path of a target (in meters): the problem of the triple that is the best conditioned, which is the first good one
+// in the order: the triples that qualify, then the others.  failed16: the triple whose 16 x 16 try has just failed for this
+// target and is not counted yet (-1: none); it stands in the order where it would stand with that failure counted.  Returns the
+// number of roots q4; ch, wk and *kk are those of the triple used.  *regular is false if the problems of all six triples fail.
+// A target with a continuum of solutions usually leaves the problem of some triple regular (one whose joint q4 does not move
+// along the continuum); the continuum is then found when the other joints are read.
+int fallback24(const Robot& rb, const double* T, Chain& ch, Work& wk, double* th4, bool* regular, int* kk, int failed16) {
+    int fb[6], nf = 0, n4 = 0;
+    if (g_kept >= 0) fb[nf++] = g_kept;
+    else for (int pass = 0; pass < 2; pass++) for (int i = 0; i < 6; i++) {
+        const int k = KORDER[i]; if ((k == failed16 ? qualifies_after_failure(rb, k) : qualifies(rb, k)) == (pass == 0)) fb[nf++] = k;
+    }
+    double bestc = 1e301; int bi = 0, lasti = 0;
+    for (int i = 0; i < nf; i++) {
+        double cnd = 1e300; *kk = fb[i]; make_chain(rb, *kk, T, ch); equations(rb, ch, wk); wk.path = 24;
+        n4 = roots_q4(rb, wk, th4, regular, &cnd); lasti = i;
+        if (cnd < bestc) { bestc = cnd; bi = i; }
+        if (cnd < 1e7) break;
+    }
+    if (bi != lasti) {                                                     // the best one was not the last one computed
+        *kk = fb[bi]; make_chain(rb, *kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = roots_q4(rb, wk, th4, regular);
+    }
+    return n4;
+}
 
 // force16: -2 = the triple is chosen from the counts; otherwise this triple is tried (-1: none).  tally (12 ints, may be null):
 // the outcome of the 16 x 16 try is counted there, passes in [k] and failures in [6 + k], and the counts of the robot are left as they are.
+// A failure is counted only if the solve ends with the target reported as regular.
 int solve_meters(const Robot& rb, const double* T, double* Qout, int* info, int force16 = -2, int* tally = nullptr) {   // all solutions; the target in meters
     Work wk; Chain ch; double th4[24]; bool regular = false; int n4 = 0, kk = 0; wk.path = 16; wk.n = 0;
     const int k16 = g_kept >= 0 ? g_kept : force16 >= -1 ? force16 : first_set(rb, true);
     if (g_stage < 1) {                                                     // profiling: the equations of the first triple only
         kk = k16 >= 0 ? k16 : 0; make_chain(rb, kk, T, ch); equations(rb, ch, wk); return wk.n;
     }
+    int failed16 = -1;                                                     // the triple whose 16 x 16 try failed for this target
     if (g_path != 24 && k16 >= 0) {                                        // the 16 x 16 problem of one kept triple
         kk = k16; make_chain(rb, kk, T, ch); equations(rb, ch, wk); n4 = roots_q4_16(rb, wk, th4, &regular);
-        if (g_kept < 0) { if (tally) tally[regular ? kk : 6 + kk]++; else learn(rb, kk, regular); }
+        if (g_kept < 0) { if (!regular) failed16 = kk; else if (tally) tally[kk]++; else learn(rb, kk, true); }
     }
-    if (!regular) {                                                        // its rank test fails: the 24 x 24 path, on the triple whose
-        int fb[6], nf = 0;                                                 // problem is the best conditioned (the first good one in the order:
-        if (g_kept >= 0) fb[nf++] = g_kept;                                // the triples that qualify, then the others)
-        else for (int pass = 0; pass < 2; pass++) for (int i = 0; i < 6; i++) {
-            const int k = KORDER[i]; if (qualifies(rb, k) == (pass == 0)) fb[nf++] = k;
-        }
-        double bestc = 1e301; int bi = 0, lasti = 0;
-        for (int i = 0; i < nf; i++) {
-            double cnd = 1e300; kk = fb[i]; make_chain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24;
-            n4 = roots_q4(rb, wk, th4, &regular, &cnd); lasti = i;
-            if (cnd < bestc) { bestc = cnd; bi = i; }
-            if (cnd < 1e7) break;
-        }
-        if (bi != lasti) {                                                 // the best one was not the last one computed
-            kk = fb[bi]; make_chain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = roots_q4(rb, wk, th4, &regular);
-        }
+    if (!regular) {                                                        // its rank test fails: the 24 x 24 path
+        n4 = fallback24(rb, T, ch, wk, th4, &regular, &kk, tally ? -1 : failed16);
     }
     if (g_stage < 2) return wk.n;
     if (g_stage < 3) return n4;
@@ -769,6 +790,9 @@ int solve_meters(const Robot& rb, const double* T, double* Qout, int* info, int 
         if (same >= 0) { if (res < rs[same]) { std::memcpy(Qout + same * 6, q, 6 * sizeof(double)); rs[same] = res; } }   // the more accurate of the two
         else if (ns < 32) { std::memcpy(Qout + ns * 6, q, 6 * sizeof(double)); rs[ns] = res; ns++; }
     }
+    // The failure of the 16 x 16 try is counted only now, and only if the target is reported as regular.  A degenerate target
+    // (a continuum of solutions, a solution with a singular Jacobian) says nothing about the triple that was tried.
+    if (failed16 >= 0 && regular && !cont) { if (tally) tally[6 + failed16]++; else learn(rb, failed16, false); }
     double mg[32]; int inside = ns;                                        // margin of each solution to the joint limits
     for (int i = 0; i < ns; i++) mg[i] = 0;
     if (rb.nlim) {
@@ -832,13 +856,16 @@ void set_links(Robot& rb, const double* B, const double* Fs) {
 // The first counts, from three random targets of the arm itself: the triple that a solve would try is tried on them until it has
 // three counted tries (a triple that fails twice gives way to the next one on the way).  Afterwards the choice of a solve
 // rests on at least three tries, and it does not depend on the targets of the caller.  Does nothing if that is the case already.
+// The targets are solved completely, so a failure is counted as in any solve: only if the target is reported as regular.  On
+// an arm whose targets are all degenerate nothing is counted, and the three targets are tried once.
 void settle(const Robot& rb) {
     unsigned long long st = 0x9E3779B97F4A7C15ULL;
     auto rnd = [&]() { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (double)(st >> 11) / 9007199254740992.0 * 2 - 1; };
-    double Ts[3][16]; bool made = false;
+    double Ts[3][16]; bool made = false; int skipped[6] = {0, 0, 0, 0, 0, 0};  // tries of a triple that were not counted
     for (int it = 0; it < 18; it++) {
         const int k = first_set(rb); if (k < 0) return;
         const int n = rb.np[k].load(std::memory_order_relaxed) + rb.nf[k].load(std::memory_order_relaxed); if (n >= 3) return;
+        const int at = n + skipped[k]; if (at >= 3) return;                    // the three targets are used up for this triple
         if (!made) {
             for (int t = 0; t < 3; t++) {
                 double M[16], tmp[16]; std::memcpy(M, rb.B, sizeof M);
@@ -847,8 +874,8 @@ void settle(const Robot& rb) {
             }
             made = true;
         }
-        Work wk; Chain ch; double th[24]; bool reg = false; make_chain(rb, k, Ts[n], ch); equations(rb, ch, wk); roots_q4_16(rb, wk, th, &reg);
-        learn(rb, k, reg);
+        double Q[32 * 6]; solve_meters(rb, Ts[at], Q, nullptr, k);            // tries triple k and counts as any solve does
+        if (rb.np[k].load(std::memory_order_relaxed) + rb.nf[k].load(std::memory_order_relaxed) == n) skipped[k]++;
     }
 }
 }  // namespace
