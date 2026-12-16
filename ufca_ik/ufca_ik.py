@@ -17,7 +17,9 @@ with a limit is given in the turn nearest to the middle of its range, and the so
 largest first.  The margin of a solution is the distance of an angle from its nearer limit, as a share of the range, for
 the joint where this is smallest.  Solutions outside the limits are returned as well, after the others; info['inside'] is
 the number of solutions inside the limits, and info['margin'] holds the margin of each returned solution (negative for a
-solution outside the limits, infinite when there are no limits).
+solution outside the limits, infinite when there are no limits).  limits=False sets the limits of a URDF file aside.
+A joint whose range is wider than a whole turn has two angles inside its range for one posture, 2 pi apart: the one nearer
+to the middle of the range is given.
 
     ik = UfcaIK.from_dh(d, a, alpha)          # or UfcaIK.from_urdf(path), UfcaIK(B, [F1, ..., F6])
     Q = ik.ik(T)                                 # (n, 6): all solutions for the 4x4 target pose T
@@ -296,8 +298,9 @@ def _urdf_chain_limits(path, base_link=None, tip_link=None, locked=None):
 
 
 def _limits(limits):
-    """joint limits as two arrays and a mask of the joints that have one (lower < upper), or None if no joint has one"""
-    if limits is None: return None
+    """joint limits as two arrays and a mask of the joints that have one (lower < upper), or None if no joint has one
+    (limits is None or False)"""
+    if limits is None or limits is False: return None
     if len(limits) != 6: raise ValueError("limits needs six entries, each (lower, upper) in radians or None")
     lo, hi = np.zeros(6), np.zeros(6)
     for c, l in enumerate(limits):
@@ -356,7 +359,8 @@ class UfcaIK:
     def __init__(self, B, Fs, tol=1e-12, kept=None, seed=0, limits=None):
         """kept: None (choose automatically) or the index k of a kept triple, joints (k+3, k+4, k+5) counted cyclically;
         tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged);
-        limits: None or six entries (lower, upper) in radians or None: they set the form and the order of the solutions"""
+        limits: None (or False) or six entries (lower, upper) in radians or None: they set the form and the order of the
+        solutions"""
         self._lim = _limits(limits)
         self.B, self.Fs, self.tol = np.asarray(B, float), [np.asarray(F, float) for F in Fs], tol
         size = sum(np.linalg.norm(F[:3, 3]) for F in self.Fs)          # sum of the lengths of the six link offsets
@@ -375,7 +379,7 @@ class UfcaIK:
 
     @classmethod
     def from_urdf(cls, *a, limits=None, **k):
-        """the joint limits are read from the file; limits=... replaces them"""
+        """the joint limits are read from the file; limits=[...] replaces them, limits=False sets them aside"""
         B, Fs, lim = _urdf_chain_limits(*a, **k); return cls(B, Fs, limits=lim if limits is None else limits)
 
     @property

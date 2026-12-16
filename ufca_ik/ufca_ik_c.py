@@ -31,7 +31,8 @@ _p = lambda a: a.ctypes.data_as(_dp)
 
 class UfcaIKC:
     def __init__(self, B, Fs, limits=None):
-        """limits: None or six entries (lower, upper) in radians or None: they set the form and the order of the solutions"""
+        """limits: None (or False) or six entries (lower, upper) in radians or None: they set the form and the order of the
+        solutions"""
         self.B = np.ascontiguousarray(B, float); self.Fs = np.ascontiguousarray(np.array(Fs, float))
         self._rb = ctypes.create_string_buffer(_lib.ufcaik_robot_size())
         _lib.ufcaik_init(_p(self.B), _p(self.Fs), self._rb)
@@ -69,7 +70,7 @@ class UfcaIKC:
 
     @classmethod
     def from_urdf(cls, *a, limits=None, **k):
-        """the joint limits are read from the file; limits=... replaces them"""
+        """the joint limits are read from the file; limits=[...] replaces them, limits=False sets them aside"""
         B, Fs, lim = _u._urdf_chain_limits(*a, **k); return cls(B, Fs, limits=lim if limits is None else limits)
 
     def ik(self, T, info=None):

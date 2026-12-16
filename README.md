@@ -185,7 +185,11 @@ the way of the solvers above.
   - `info["margin"]` holds the margin of each returned solution, in the order of the rows. It is positive for a
     solution inside the limits and negative for one outside. Without joint limits it is infinite.
 - Without joint limits, the angles lie in [-pi, pi), and the solutions are ordered by the first joint angle, then the
-  second, and so on.
+  second, and so on. `limits=False` gives this for a URDF file as well, by setting the limits of the file aside. This is
+  useful when the limits in the file are not the ones in use, when another program expects angles in [-pi, pi), or when
+  results are compared with those of another solver.
+- A joint whose range is wider than a full turn has two angles inside its range for one posture, 2 pi apart. The solver
+  gives the one nearer to the middle of the range. The other one follows by adding or subtracting 2 pi.
 - If a dictionary is passed as `info`, it receives `regular`, `kept`, `path`, `roots_q4`, `inside`, and `margin`. The entry `regular`
   is `False` when the solver reports the target as degenerate, for example when the target has a continuum of
   solutions. The entry `kept` is the index `k` of the set of retained joints that was used, which are the joints
@@ -319,6 +323,8 @@ print(info["regular"])        # False if the target was reported as degenerate
 ## Versions
 
 The paper describes version 0.1.0 (tag `v0.1.0`).
+
+Version 0.2.1 adds `limits=False`, which sets the joint limits of a URDF file aside.
 
 Version 0.2.0 returns the same solutions as version 0.1.1 on the three benchmark sets. It changes how the set of
 retained joints is selected, in the following points.

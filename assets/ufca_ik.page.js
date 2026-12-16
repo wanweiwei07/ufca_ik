@@ -38,6 +38,8 @@
 //      ordered by their margin, the largest first (the distance of an angle from its nearer limit, as a share of the
 //      range, for the joint where this is smallest).  Solutions outside the limits follow; info.inside counts the others,
 //      and info.margin holds the margin of each returned solution (negative outside the limits, Infinity without limits).
+//      The option limits: false sets the limits of a URDF text aside.  A joint whose range is wider than a whole turn has
+//      two angles inside its range for one posture, 2 pi apart: the one nearer to the middle of the range is given.
 //      info.regular is false when no problem is regular, when an angle is not determined at a root, or when the
 //      Jacobian is singular at a returned solution (a multiple solution or a point of a continuum).
 //
@@ -986,7 +988,7 @@ class UfcaIK {
   // the left sides that do not depend on the target.  Which set of retained joints is tried for a target is decided
   // from the passes and failures counted during the solves (this.np, this.nf); settle() makes the first counts.
   // tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged).
-  // limits: null, or six entries [lower, upper] in radians or null; they set the form and the order of the solutions.
+  // limits: null (or false), or six entries [lower, upper] in radians or null; they set the form and the order of the solutions.
   constructor(B, Fs, { tol = 1e-12, jointNames = null, limits = null } = {}) {
     this.B = toM4(B);
     this.Fs = Fs.map(toM4);
@@ -1075,7 +1077,7 @@ class UfcaIK {
   static fromElements(elems, locked = null, opts = {}) {
     // a serial chain as {type: 'fixed', tf: 4x4} / {type: 'rev', axis: [x, y, z], name} elements;
     // locked = {joint name or index among the revolute joints: angle}
-    // the joint limits come from the elements (a URDF text gives them); opts.limits replaces them
+    // the joint limits come from the elements (a URDF text gives them); opts.limits replaces them, and false sets them aside
     const { B, Fs, names, limits } = chainToBF(elems, locked);
     return new UfcaIK(B, Fs, { jointNames: names, limits: limits.some(l => l) ? limits : null, ...opts });
   }
