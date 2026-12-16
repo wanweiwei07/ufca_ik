@@ -13,7 +13,8 @@ The solver returns **all** inverse kinematics solutions of a six-revolute (6R) m
 - **Complete.** In experiments on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15
   commercial arms, the solver finds every solution of a multistart numerical reference.
 
-Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644)
+Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644). The paper describes version 0.1.0 of the code. Later
+versions use the same mathematics and improve the implementation, as listed under [Versions](#versions).
 
 Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufca_ik/
 
@@ -110,7 +111,7 @@ seeds and a timeout of 5 ms.
 | `ufca_ik/example.py` | A DH robot, a URDF robot, and a seven-axis arm with one joint held |
 | `ufca_ik/robots/` | Kinematics-only URDF files of commercial arms used in the experiments |
 | `benchmark/` | Benchmark sets A, B1, and B2 with all solutions, and the script that scores a solver |
-| `ufca_ik.pdf` | The paper, the same text as arXiv:2612.20644 |
+| `ufca_ik.pdf` | The paper, the same text as arXiv:2612.20644. It describes version 0.1.0 of the code |
 | `index.html`, `assets/`, `data/`, `img/` | The project page |
 | `pyproject.toml`, `setup.py`, `package.json` | Descriptions of the package for pip and npm |
 | `CITATION.cff`, `llms.txt` | Citation data, and a summary of the project for language models |
@@ -326,7 +327,9 @@ print(info["regular"])        # False if the target was reported as degenerate
 
 ## Versions
 
-The paper describes version 0.1.0 (tag `v0.1.0`).
+The paper describes version 0.1.0 (tag `v0.1.0`). The later versions use the mathematics of the paper without change:
+the same equations, the same 16x16 eigenvalue problem, and the same fallback. They change how the set of retained joints
+is selected, how fast a solver object is made, and in which form and order the solutions are returned.
 
 Version 0.2.1 adds `limits=False`, which sets the joint limits of a URDF file aside.
 
