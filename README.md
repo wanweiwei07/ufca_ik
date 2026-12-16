@@ -140,11 +140,14 @@ The formats and the counting rule are described in [benchmark/README.md](https:/
 
 Three public solvers were run on the benchmark sets. The table gives the number of solutions that each solver
 finds, counted as returned, and the median time per query on a single core. The paper reports the versions, the
-settings, and the details.
+settings, and the details. The row of version 0.2 was measured after the paper, in the same way and on the same
+machine. Since version 0.2, nothing is tested when a solver object is made, which shortens the first query for a new
+manipulator.
 
 | Solver | Set A | Set B1 | Set B2 | Time per query | First query for a new manipulator |
 |---|---|---|---|---|---|
-| This solver, C++ | 71,096 | 19,384 | 2,938 | 26 to 29 µs | 0.36 to 0.38 ms |
+| This solver 0.1.0, C++ (as in the paper) | 71,096 | 19,384 | 2,938 | 26 to 29 µs | 0.36 to 0.38 ms |
+| This solver 0.2, C++ | 71,096 | 19,384 | 2,938 | 28 to 30 µs | 0.03 to 0.04 ms |
 | [EAIK](https://github.com/OstermD/EAIK) 1.2.2 | accepts no manipulator | 3,452 of the 3,698 solutions of the 756 targets that it accepts | 344 of the 370 solutions of the 89 targets that it accepts | 12 to 15 µs | 0.09 ms |
 | [IK-Geo](https://github.com/rpiRobotics/ik-geo), Rust implementation | 2,236 | 6,441 | 964 | 0.3 to 8 ms | none |
 | [ssik](https://github.com/personalrobotics/ssik) 9.1.0, compiled solvers | 71,095 | 14,987 | 2,554 | 0.20 to 0.35 ms | 46 to 75 s without a closed form |
@@ -235,11 +238,11 @@ These solvers prepare each manipulator before the first query. IKFast derives a 
 generates C++ code for it. EAIK and IK-Geo classify the manipulator and solve it by geometric subproblems, and IK-Geo
 searches over one or two joint angles if no closed form exists. ssik classifies the manipulator and generates code.
 This solver does not classify the manipulator, derives nothing symbolically, and generates no code, so the first query
-for a new manipulator takes about 0.4 ms.
+for a new manipulator takes about 0.04 ms. Before version 0.2, it took about 0.4 ms.
 
 On the benchmark sets, this solver finds every known solution of every manipulator, which none of EAIK, IK-Geo, and
 ssik does. For a manipulator with a closed form, a closed-form solver can be faster. EAIK takes 12 to 15 µs on the
-manipulators that it accepts, and this solver takes 26 to 29 µs. The details are given under [Differences from
+manipulators that it accepts, and this solver takes 26 to 30 µs. The details are given under [Differences from
 existing solvers](https://wanweiwei07.github.io/ufca_ik/#families) and [Comparison with public
 solvers](#comparison-with-public-solvers).
 
@@ -297,7 +300,8 @@ Q = Q[((Q >= lower) & (Q <= upper)).all(axis=1)]      # lower, upper: the limits
 
 The C++ implementation returns all solutions of a target in 23 µs for general geometry and in 27 to 42 µs for
 commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first query for a new manipulator
-takes about 0.4 ms, because nothing is derived or compiled for it. The Python implementation, which needs only NumPy,
+takes about 0.04 ms, because nothing is derived or compiled for it. Before version 0.2, it took about 0.4 ms. The
+Python implementation, which needs only NumPy,
 takes 1.5 to 2.5 ms.
 
 ### Does it find all solutions?
