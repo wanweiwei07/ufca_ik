@@ -171,8 +171,22 @@ the way of the solvers above.
   parameters (`A_i = Rz(q_i + theta0_i) Tz(d_i) Tx(a_i) Rx(alpha_i)`) or modified DH parameters (Craig).
 - `from_urdf(path, base_link=None, tip_link=None, locked=None)` reads the chain from `base_link` to `tip_link`.
   Fixed joints are merged. Revolute joints beyond six are held with `locked={joint name or index: angle}`.
-- `ik(T, info=None)` returns an `(n, 6)` array. Joint limits are not applied.
-- If a dictionary is passed as `info`, it receives `regular`, `kept`, `path`, and `roots_q4`. The entry `regular`
+- `ik(T, info=None)` returns an `(n, 6)` array with one solution per row. All solutions are returned, including
+  those outside the joint limits.
+- Joint limits are read from a URDF file. With DH parameters or transforms, they are given as
+  `limits=[(lower, upper), ...]` in radians, with `None` for a joint without a limit. They set the form and the
+  order of the solutions as follows.
+  - Each angle is given in the turn that lies nearest to the middle of its range. An angle can therefore exceed pi
+    when the range does.
+  - The solutions inside the limits come first, and `info["inside"]` is their number.
+  - The solutions are ordered by their margin, the largest first. The margin of a solution is the distance of an
+    angle from its nearer limit, divided by the width of the range, for the joint where this is smallest. The first
+    solution is thus the one whose tightest joint is farthest from its limit.
+  - `info["margin"]` holds the margin of each returned solution, in the order of the rows. It is positive for a
+    solution inside the limits and negative for one outside. Without joint limits it is infinite.
+- Without joint limits, the angles lie in [-pi, pi), and the solutions are ordered by the first joint angle, then the
+  second, and so on.
+- If a dictionary is passed as `info`, it receives `regular`, `kept`, `path`, `roots_q4`, `inside`, and `margin`. The entry `regular`
   is `False` when the solver reports the target as degenerate, for example when the target has a continuum of
   solutions. The entry `kept` is the index `k` of the set of retained joints that was used, which are the joints
   `k+3`, `k+4`, and `k+5` of the chain, counted cyclically. The entry `path` is 16 for the merged system and 24
@@ -187,8 +201,12 @@ the way of the solvers above.
 3. When the angle of the middle retained joint is fixed, the eight equations form an 8x8 linear system for the
    eight products of the sines and cosines of the other two angles. No equation is created by multiplication,
    which is the step that fails in the classical elimination for intersecting and parallel axes.
-4. A rank test decides for each target whether the retained joints can be used. If not, three other consecutive
-   joints are retained. If all six sets are rejected, a fallback with one multiplication is used.
+4. Three consecutive joints are retained, and there are six such sets. A rank test decides for each target whether
+   the set that is tried can be used. If not, a fallback with one multiplication is used, which selects among the
+   six sets by the conditioning of its problem.
+5. Nothing is tested when a solver object is made. The solver counts how often the rank test passes and fails for
+   each set, and it tries the first set that seldom fails. A set that keeps failing therefore gives way to the next
+   one. These counts decide only which set is tried first. They never decide whether a solution is found.
 
 Targets with a continuum of solutions are outside the scope of the solver, and it does not enumerate them.
 
@@ -300,8 +318,31 @@ print(info["regular"])        # False if the target was reported as degenerate
 
 ## Versions
 
-The paper describes version 0.1.0 (tag `v0.1.0`). Version 0.1.1 returns the same solutions on the three benchmark
-sets in the same time. It differs from version 0.1.0 in five points.
+The paper describes version 0.1.0 (tag `v0.1.0`).
+
+Version 0.2.0 returns the same solutions as version 0.1.1 on the three benchmark sets. It changes how the set of
+retained joints is selected, in the following points.
+
+- A solver object is made without any test. Version 0.1.1 tested the six sets of retained joints on three random
+  targets, which took about 0.3 ms in the C++ implementation. Making an object now takes about 5 microseconds there.
+  This matters when many manipulators are solved once each, for example a seven-axis arm with one joint held at
+  many angles.
+- For each target, the 16x16 problem of one set is tried. If it fails the rank test, the fallback is used at once.
+  Version 0.1.1 tried the other sets first. The fallback finds the same solutions and takes about twice as long.
+- The set that is tried is selected from the passes and failures that the solver has counted, as described under
+  [Method in brief](#method-in-brief). The selection therefore adapts to the manipulator and to the targets.
+- The solutions are returned in a fixed order, so that the same target gives the same list whichever set has
+  solved it. If the joint limits are known, the solutions inside the limits come first, ordered by their margin to
+  the limits, and each angle is given in the turn of its range. Otherwise the solutions are ordered by the joint
+  angles. [Conventions](#conventions) gives the details. Version 0.1.1 did not read joint limits.
+- `UfcaIKC` has two new functions. `ik.settle()` makes the first counts with three random targets of the manipulator.
+  This is optional. `ik.relink(B, Fs)` gives the object new link transforms and keeps the counts.
+- `ik_batch` learns from its first 64 targets, which it solves one after the other. It then tries the same set for
+  all remaining targets, so that the result does not depend on the number of threads.
+- The attribute `triples` now lists the sets that the solver would currently try, in order.
+
+Version 0.1.1 returns the same solutions as version 0.1.0 on the three benchmark sets in the same time. It differs
+from version 0.1.0 in five points.
 
 - A candidate is accepted if its pose error is below 1e-12. The threshold was 1e-8, and a few returned solutions
   had a pose error between the two values.

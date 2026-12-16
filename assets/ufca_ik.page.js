@@ -17,7 +17,8 @@
 // Outline
 //   0. The loop-closure equation can be written starting from any joint.  Starting at joint k + 1 gives a chain
 //      G1 .. G6 of the same form whose joints 3, 4, 5 are the RETAINED joints (original joints k+3, k+4, k+5,
-//      cyclically).  The sets of retained joints are tested once per robot; per target the first regular one is used.
+//      cyclically).  Per target the 16 x 16 problem of one set is tried; which one is decided from the passes and
+//      failures that the solves have counted (nothing is tested at construction).
 //   1. Two arrangements of the loop-closure equation retain the same joints.  Each gives 14 quantities whose
 //      right-hand side is linear in 8 products of sines and cosines; removing them leaves 6 equations per
 //      arrangement, 8 independent ones together, each of degree one in (1, cos, sin) of q3, q4 and q5.
@@ -29,7 +30,14 @@
 //      its null vector gives q3 and q5 (a 6 x 6 eigenvalue problem when several solutions share q4).
 //   4. q1, q2, q6 in closed form, then Newton steps and a final check of the pose: a returned solution is always
 //      correct, which allows the tests that select the candidates to be permissive.
-//   5. If no set of retained joints is regular for a target, two multipliers and a 24 x 24 eigenvalue problem are used.
+//   5. If that set is not regular for a target, two multipliers and a 24 x 24 eigenvalue problem are used, for the set
+//      whose problem is well conditioned.
+//   6. The solutions are returned in a fixed order.  Without joint limits: by the first joint angle, then the second, ...
+//      With joint limits (read from a URDF text, or the option limits: [[lower, upper] or null, ...] in radians): every
+//      angle of a joint with a limit is given in the turn nearest to the middle of its range, and the solutions are
+//      ordered by their margin, the largest first (the distance of an angle from its nearer limit, as a share of the
+//      range, for the joint where this is smallest).  Solutions outside the limits follow; info.inside counts the others,
+//      and info.margin holds the margin of each returned solution (negative outside the limits, Infinity without limits).
 //      info.regular is false when no problem is regular, when an angle is not determined at a root, or when the
 //      Jacobian is singular at a returned solution (a multiple solution or a point of a continuum).
 //
@@ -772,24 +780,47 @@ function polish(rb, T, q) {
 // ---------------------------------------------------------------- all solutions for one target
 const _th4 = f64(24), _t3 = f64(MAXSOL + 1), _t5 = f64(MAXSOL + 1), _cand = f64(MAXC * 6), _q = f64(6);
 const _Tm = f64(16), _rs = f64(MAXOUT);                               // the target in meters; pose residual of each solution kept
-const last = { regular: false, rows: 0, rootsQ4: 0, candidates: 0, path: 16, kept: 0 };
+const last = { regular: false, rows: 0, rootsQ4: 0, candidates: 0, path: 16, kept: 0, inside: 0 };
+const _fb = new Int32Array(6), _mg = f64(MAXOUT);
+// A set of retained joints qualifies unless its 16 x 16 problem has failed twice or more and in more than one eighth of its
+// counted tries.  A set that was never tried qualifies.
+function qualifies(rb, k) { const f = rb.nf[k], n = f + rb.np[k]; return !(f >= 2 && f * 8 > n); }
+// The set whose 16 x 16 problem is tried: the first one in KORDER that qualifies.  If none does: the one with the smallest share
+// of failures, provided that share is below one half; otherwise none (-1), and the 24 x 24 problem is used at once.  In the
+// case that no set qualifies the counts are cleared now and then (solving), so that the sets are looked at again.
+function firstSet(rb, solving) {
+  let best = -1, share = 0.5;
+  for (let i = 0; i < 6; i++) {
+    const k = KORDER[i];
+    if (qualifies(rb, k)) return k;
+    const f = rb.nf[k] / (rb.nf[k] + rb.np[k]);
+    if (f < share) { share = f; best = k; }
+  }
+  if (solving && ++rb.stale > 4096) { rb.np.fill(0); rb.nf.fill(0); rb.stale = 0; }
+  return best;
+}
+// what a solve has seen of the 16 x 16 problem of set k: counted, and old counts fade
+function learn(rb, k, passed) {
+  if (passed) rb.np[k]++; else rb.nf[k]++;
+  if (rb.np[k] + rb.nf[k] >= 64) { rb.np[k] >>= 1; rb.nf[k] >>= 1; }
+}
+function roundEven(x) { const r = Math.round(x); return Math.abs(x - Math.trunc(x)) === 0.5 && r % 2 !== 0 ? r - 1 : r; }   // as nearbyint
 function solve(rb, Tgiven, Qout) {                                    // Tgiven: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
-  const th4 = _th4, t3 = _t3, t5 = _t5, cand = _cand, q = _q, rs = _rs, ks = rb.triples, nl = ks.length;
+  const th4 = _th4, t3 = _t3, t5 = _t5, cand = _cand, q = _q, rs = _rs, fb = _fb;
   const T = _Tm; T.set(Tgiven); T[3] *= rb.unit; T[7] *= rb.unit; T[11] *= rb.unit;   // the target in meters
   let regular = false, n4 = 0, kk = 0;
   wk.path = 16; wk.n = 0;
-  for (let i = 0; i < nl && !regular; i++) {                          // the first set of retained joints with a regular 16 x 16 problem
-    kk = ks[i]; makeChain(rb, kk, T, ch); equations(rb, ch, wk); n4 = rootsQ4_16(wk, th4); regular = st.regular;
+  const k16 = firstSet(rb, true);
+  if (k16 >= 0) {                                                     // the 16 x 16 problem of one set of retained joints
+    kk = k16; makeChain(rb, kk, T, ch); equations(rb, ch, wk); n4 = rootsQ4_16(wk, th4); regular = st.regular;
+    learn(rb, kk, regular);
   }
-  for (let i = 0; i < KORDER.length && !regular; i++) {               // none of them: the sets that were not kept at construction
-    if (ks.includes(KORDER[i])) continue;
-    kk = KORDER[i]; makeChain(rb, kk, T, ch); equations(rb, ch, wk); n4 = rootsQ4_16(wk, th4); regular = st.regular;
-  }
-  if (!regular) {                                                     // none: the 24 x 24 problem, on the set whose problem is the
-    const fb = ks.slice();                                            // best conditioned (the first good one in the order)
-    for (const k of KORDER) if (!fb.includes(k)) fb.push(k);
+  if (!regular) {                                                     // it is not regular: the 24 x 24 problem, on the set whose problem
+    let nf = 0;                                                       // is the best conditioned (the first good one in the order: the
+    for (let pass = 0; pass < 2; pass++)                              // sets that qualify, then the others)
+      for (let i = 0; i < 6; i++) if (qualifies(rb, KORDER[i]) === (pass === 0)) fb[nf++] = KORDER[i];
     let bestc = Infinity, bi = 0, lasti = 0;
-    for (let i = 0; i < fb.length; i++) {
+    for (let i = 0; i < nf; i++) {
       kk = fb[i]; makeChain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = rootsQ4_24(wk, th4); regular = st.regular; lasti = i;
       if (st.cond < bestc) { bestc = st.cond; bi = i; }
       if (st.cond < 1e7) break;
@@ -822,6 +853,37 @@ function solve(rb, Tgiven, Qout) {                                    // Tgiven:
       if (res < rs[same]) { for (let j = 0; j < 6; j++) Qout[same * 6 + j] = q[j]; rs[same] = res; }
     } else if (ns < MAXOUT) { for (let j = 0; j < 6; j++) Qout[ns * 6 + j] = q[j]; rs[ns] = res; ns++; }
   }
+  const mg = _mg, lo = rb.lo, hi = rb.hi;                             // margin of each solution to the joint limits
+  let inside = ns;
+  for (let i = 0; i < ns; i++) mg[i] = Infinity;
+  if (rb.nlim) {
+    inside = 0;
+    for (let i = 0; i < ns; i++) {
+      let m = Infinity;
+      for (let c = 0; c < 6; c++) if (lo[c] < hi[c]) {
+        const x = 0.5 * (lo[c] + hi[c]) - Qout[i * 6 + c];             // the turn nearest to the middle of the range
+        const a = Qout[i * 6 + c] + 2 * PI * roundEven(x / (2 * PI));
+        Qout[i * 6 + c] = a; m = Math.min(m, Math.min(a - lo[c], hi[c] - a) / (hi[c] - lo[c]));
+      }
+      mg[i] = m; if (m >= 0) inside++;
+    }
+  }
+  for (let i = 1; i < ns; i++) {                                      // a fixed order: by the margin, the largest first, then by the
+    for (let c = 0; c < 6; c++) q[c] = Qout[i * 6 + c];               // first joint angle, the second, ... (margins closer than 1e-12
+    const m = mg[i];                                                  // and angles closer than 1e-9 count as equal), so that the list
+    let j = i;                                                        // does not depend on the set that has solved the target
+    for (; j > 0; j--) {
+      let before = false;
+      if (Math.abs(m - mg[j - 1]) > 1e-12) before = m > mg[j - 1];
+      else for (let c = 0; c < 6; c++) { const d = q[c] - Qout[(j - 1) * 6 + c]; if (Math.abs(d) > 1e-9) { before = d < 0; break; } }
+      if (!before) break;
+      for (let c = 0; c < 6; c++) Qout[j * 6 + c] = Qout[(j - 1) * 6 + c];
+      mg[j] = mg[j - 1];
+    }
+    for (let c = 0; c < 6; c++) Qout[j * 6 + c] = q[c];
+    mg[j] = m;
+  }
+  last.inside = inside;
   last.regular = regular && !st.cont; last.rows = wk.n; last.rootsQ4 = n4; last.candidates = nc; last.path = wk.path; last.kept = kk;
   return ns;
 }
@@ -856,9 +918,9 @@ function inMeters(M, unit) { const C = Float64Array.from(M); C[3] *= unit; C[7] 
 function toNested(M) { return [0, 1, 2, 3].map(i => Array.from(M.subarray(4 * i, 4 * i + 4))); }
 
 function chainToBF(elems, locked) {
-  // elems: {type: 'fixed', tf} or {type: 'rev', axis, name}, walked at zero joint angles
+  // elems: {type: 'fixed', tf} or {type: 'rev', axis, name, limit: [lower, upper] or absent}, walked at zero joint angles
   let tf = eye4(), k = 0;
-  const G = [], names = [];
+  const G = [], names = [], limits = [];
   for (const e of elems) {
     if (e.type === 'fixed') { tf = mul4(tf, toM4(e.tf)); continue; }
     let c = null;
@@ -867,12 +929,12 @@ function chainToBF(elems, locked) {
     if (c !== null) tf = mul4(tf, rotation(e.axis, c));
     else {
       const R = [0, 1, 2].map(i => tf[4 * i] * e.axis[0] + tf[4 * i + 1] * e.axis[1] + tf[4 * i + 2] * e.axis[2]);
-      G.push(frameOnAxis([tf[3], tf[7], tf[11]], R)); names.push(e.name);
+      G.push(frameOnAxis([tf[3], tf[7], tf[11]], R)); names.push(e.name); limits.push(e.limit ?? null);
     }
   }
   if (G.length !== 6) throw new Error(`UfcaIK needs exactly 6 free revolute joints, got ${G.length} (hold the extra joints with locked)`);
   const Fs = [0, 1, 2, 3, 4].map(i => mul4(inv4(G[i]), G[i + 1])).concat([mul4(inv4(G[5]), tf)]);
-  return { B: G[0], Fs, names };
+  return { B: G[0], Fs, names, limits };
 }
 
 function parseURDF(text, baseLink, tipLink) {
@@ -882,10 +944,11 @@ function parseURDF(text, baseLink, tipLink) {
   const nums = (s, d) => (s ?? d).trim().split(/\s+/).map(Number);
   const joints = {};
   for (const m of text.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<joint\b([^>]*)>([\s\S]*?)<\/joint>/g)) {
-    const body = m[2], o = tag(body, 'origin'), a = tag(body, 'axis');
+    const body = m[2], o = tag(body, 'origin'), a = tag(body, 'axis'), l = tag(body, 'limit');
+    const lower = l ? Number(attr(l, 'lower') ?? 0) : 0, upper = l ? Number(attr(l, 'upper') ?? 0) : 0;
     const j = { name: attr(m[1], 'name'), type: attr(m[1], 'type'), parent: attr(tag(body, 'parent'), 'link'),
       child: attr(tag(body, 'child'), 'link'), xyz: nums(o && attr(o, 'xyz'), '0 0 0'), rpy: nums(o && attr(o, 'rpy'), '0 0 0'),
-      axis: nums(a && attr(a, 'xyz'), '1 0 0') };
+      axis: nums(a && attr(a, 'xyz'), '1 0 0'), limit: lower < upper ? [lower, upper] : null };
     joints[j.child] = j;
   }
   const parents = new Set(Object.values(joints).map(j => j.parent));
@@ -907,7 +970,7 @@ function parseURDF(text, baseLink, tipLink) {
   const elems = [];
   for (const j of path.reverse()) {
     elems.push({ type: 'fixed', tf: mul4(translation(...j.xyz), rpy(...j.rpy)) });
-    if (j.type === 'revolute' || j.type === 'continuous') elems.push({ type: 'rev', axis: j.axis, name: j.name });
+    if (j.type === 'revolute' || j.type === 'continuous') elems.push({ type: 'rev', axis: j.axis, name: j.name, limit: j.type === 'revolute' ? j.limit : null });
     else if (j.type !== 'fixed') throw new Error(`URDF: joint ${j.name} of type ${j.type} is not supported`);
   }
   return elems;
@@ -920,9 +983,11 @@ class UfcaIK {
   // All IK solutions of a 6R chain  FK(q) = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6.
   // Build it with UfcaIK.fromDH, UfcaIK.fromURDF, UfcaIK.fromElements, or from B and F1..F6
   // (4x4 rigid transforms as nested arrays or 16 numbers, row-major).  The constructor prepares the robot:
-  // the left sides that do not depend on the target, and the sets of retained joints (this.triples).
+  // the left sides that do not depend on the target.  Which set of retained joints is tried for a target is decided
+  // from the passes and failures counted during the solves (this.np, this.nf); settle() makes the first counts.
   // tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged).
-  constructor(B, Fs, { tol = 1e-12, jointNames = null } = {}) {
+  // limits: null, or six entries [lower, upper] in radians or null; they set the form and the order of the solutions.
+  constructor(B, Fs, { tol = 1e-12, jointNames = null, limits = null } = {}) {
     this.B = toM4(B);
     this.Fs = Fs.map(toM4);
     if (this.Fs.length !== 6) throw new Error('UfcaIK needs F1..F6');
@@ -942,20 +1007,49 @@ class UfcaIK {
       if (LB) leftB(ch.Gi, LB);
       this.Lk.push([LA, LB]);
     }
-    // sets of retained joints (k: joints k+3, k+4, k+5, cyclically) whose 16 x 16 problem is regular on three
-    // random targets, in the order of KORDER
-    this.triples = [];
-    const Ts = [];
-    for (let t = 0; t < 3; t++) {
-      const M = Float64Array.from(this._Bm), tmp = f64(16);
-      for (let j = 0; j < 6; j++) { const a = SELQ[6 * t + j]; rzLeft(Math.cos(a), Math.sin(a), this._Fm[j], tmp); mul44(M, tmp, M); }
-      Ts.push(M);
+    // passes and failures of the 16 x 16 problem of each set of retained joints (k: joints k+3, k+4, k+5, cyclically)
+    this.np = new Int32Array(6); this.nf = new Int32Array(6); this.stale = 0;
+    this.lo = f64(6); this.hi = f64(6); this.nlim = 0;                // joint limits: joint c has one if lo[c] < hi[c]
+    if (limits) {
+      if (limits.length !== 6) throw new Error('limits needs six entries, each [lower, upper] in radians or null');
+      limits.forEach((l, c) => { if (l && l[0] < l[1]) { this.lo[c] = l[0]; this.hi[c] = l[1]; this.nlim++; } });
     }
-    for (const k of KORDER) {
-      let all = true;
-      for (let t = 0; t < 3 && all; t++) { makeChain(this, k, Ts[t], ch); equations(this, ch, wk); rootsQ4_16(wk, _th4); all = st.regular; }
-      if (all) this.triples.push(k);
+  }
+
+  get limits() {
+    // the joint limits in use: six entries [lower, upper] or null; null if no joint has one
+    return this.nlim ? Array.from({ length: 6 }, (_, c) => (this.lo[c] < this.hi[c] ? [this.lo[c], this.hi[c]] : null)) : null;
+  }
+
+  settle() {
+    // the first counts, from three random targets of the arm itself: the set that a solve would try is tried on them until
+    // it has three counted tries.  Optional: the choice of the first solves then does not rest on the caller's targets.
+    let Ts = null;
+    for (let it = 0; it < 18; it++) {
+      const k = firstSet(this, false);
+      if (k < 0) return;
+      const n = this.np[k] + this.nf[k];
+      if (n >= 3) return;
+      if (!Ts) {
+        Ts = [];
+        for (let t = 0; t < 3; t++) {
+          const M = Float64Array.from(this._Bm), tmp = f64(16);
+          for (let j = 0; j < 6; j++) { const a = SELQ[6 * t + j]; rzLeft(Math.cos(a), Math.sin(a), this._Fm[j], tmp); mul44(M, tmp, M); }
+          Ts.push(M);
+        }
+      }
+      makeChain(this, k, Ts[n], ch); equations(this, ch, wk); rootsQ4_16(wk, _th4); learn(this, k, st.regular);
     }
+  }
+
+  get triples() {
+    // the sets of retained joints that qualify at present, in the order in which they would be tried (the first one is
+    // tried by the next solve); makes the first counts if there are none
+    this.settle();
+    const good = KORDER.filter(k => qualifies(this, k));
+    if (good.length) return good;
+    const k = firstSet(this, false);
+    return k >= 0 ? [k] : [];
   }
 
   static fromDH({ d, a, alpha, theta0 = null, modified = false, locked = null, base = null, tool = null }, opts = {}) {
@@ -981,8 +1075,9 @@ class UfcaIK {
   static fromElements(elems, locked = null, opts = {}) {
     // a serial chain as {type: 'fixed', tf: 4x4} / {type: 'rev', axis: [x, y, z], name} elements;
     // locked = {joint name or index among the revolute joints: angle}
-    const { B, Fs, names } = chainToBF(elems, locked);
-    return new UfcaIK(B, Fs, { jointNames: names, ...opts });
+    // the joint limits come from the elements (a URDF text gives them); opts.limits replaces them
+    const { B, Fs, names, limits } = chainToBF(elems, locked);
+    return new UfcaIK(B, Fs, { jointNames: names, limits: limits.some(l => l) ? limits : null, ...opts });
   }
 
   fk(q) {
@@ -993,10 +1088,11 @@ class UfcaIK {
 
   ik(T, info = null) {
     // all solutions for the tip pose T (4x4), as an array of 6-vectors with angles in [-pi, pi).
-    // info (optional object) receives: regular, rows, rootsQ4, candidates, path (16 or 24), kept.
+    // info (optional object) receives: regular, rows, rootsQ4, candidates, path (16 or 24), kept, inside (solutions
+    // inside the joint limits: they come first), margin (of each solution to the joint limits, negative outside them).
     const n = solve(this, toM4(T), _Qout), out = new Array(n);
     for (let i = 0; i < n; i++) out[i] = Array.from(_Qout.subarray(6 * i, 6 * i + 6));
-    if (info) Object.assign(info, last);
+    if (info) { Object.assign(info, last); info.margin = Array.from(_mg.subarray(0, n)); }      // of each solution, in the order of the rows
     return out;
   }
 

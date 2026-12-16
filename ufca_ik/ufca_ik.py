@@ -11,6 +11,13 @@ its transforms.  Arms with more than six revolute joints are solved with the ext
 Lengths are in meters and angles in radians.  An arm whose six link offsets add up to more than 50 is taken to be given in
 millimeters: the arm and every target are then converted to meters inside (fk and residual keep the unit of the arm).
 Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are one solution and are returned once.
+The solutions come in a fixed order.  Without joint limits: by the first joint angle, then the second, and so on.  With
+joint limits (read from a URDF file, or given as limits=[(lower, upper) or None, ...] in radians): every angle of a joint
+with a limit is given in the turn nearest to the middle of its range, and the solutions are ordered by their margin, the
+largest first.  The margin of a solution is the distance of an angle from its nearer limit, as a share of the range, for
+the joint where this is smallest.  Solutions outside the limits are returned as well, after the others; info['inside'] is
+the number of solutions inside the limits, and info['margin'] holds the margin of each returned solution (negative for a
+solution outside the limits, infinite when there are no limits).
 
     ik = UfcaIK.from_dh(d, a, alpha)          # or UfcaIK.from_urdf(path), UfcaIK(B, [F1, ..., F6])
     Q = ik.ik(T)                                 # (n, 6): all solutions for the 4x4 target pose T
@@ -18,7 +25,7 @@ Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are o
 Outline
     0. The loop  Rz(q1) F1 ... Rz(q6) F6 (T^-1 B) = I  can be started at any joint.  Starting at joint k+1 gives a chain
        G1 .. G6 of the same form (the target then sits in one link transform), whose joints 3, 4, 5 are the RETAINED
-       joints (original joints k+3, k+4, k+5, cyclically).  The sets are ordered once per robot and chosen per target (step 5).
+       joints (original joints k+3, k+4, k+5, cyclically).  The set is chosen per target (step 5).
     1. Two arrangements of the relabelled loop retain the same three joints (W = G6^-1):
            first:   A3 A4 A5                                     = A2^-1 A1^-1 W             columns 3, 4   (right side: q1, q2)
            second:  Rz(-q5) G4^-1 Rz(-q4) G3^-1 Rz(-q3) G2^-1    = G5 Rz(q6) W^-1 Rz(q1) G1  columns 3, 4   (right side: q6, q1)
@@ -37,13 +44,15 @@ Outline
     4. (q1, q2) and q6 follow in closed form, then Newton steps and a final check of the pose (so the tests that select
        candidates are permissive: a returned solution is always correct).
     5. Rank test.  For some geometries the 16 x 16 problem of a set of retained joints is rank deficient for every
-       target.  At construction the sets are tested on a few random targets and ordered; per target the first set that
-       passes the test is used, then the other sets.  If no set passes, the fallback is used: the equations times the two
-       multipliers {cos, sin}(q3/2) (12 unknowns, a 24 x 24 real eigenvalue problem).
+       target.  Per target the 16 x 16 problem of one set is tried.  If it does not pass the test, the fallback is used:
+       the equations times the two multipliers {cos, sin}(q3/2) (12 unknowns, a 24 x 24 real eigenvalue problem), for the
+       set whose problem is well conditioned.  Nothing is tested at construction: the passes and failures of each set are
+       counted during the solves, and the set that is tried is the first one, in a fixed order, that seldom fails.
     6. info['regular'] is False when the target is reported as degenerate: no set passes the rank test and the fallback
        fails its test, an angle is not determined at a root, or the Jacobian is singular at a returned solution (a
        multiple solution or a point of a continuum).
 """
+import functools
 import math
 import xml.etree.ElementTree as ET
 
@@ -184,30 +193,33 @@ def _in_meters(M, unit):
 
 
 def _chain_to_BF(elems, locked):
-    """elems: ('fixed', 4x4) or ('rev', axis, name), walked at zero joint angles.  A joint about axis
-    h through o turns by G Rz(q) G^-1 for a frame G at o with z = h.  Returns B, Fs, joint names."""
-    tf, G, names, k = np.eye(4), [], [], 0
+    """elems: ('fixed', 4x4) or ('rev', axis, name) or ('rev', axis, name, (lower, upper) or None), walked at zero joint
+    angles.  A joint about axis h through o turns by G Rz(q) G^-1 for a frame G at o with z = h.  Returns B, Fs, joint
+    names; the limits of the free joints are left in _chain_to_BF.limits (a list of (lower, upper) or None)."""
+    tf, G, names, k, lims = np.eye(4), [], [], 0, []
     for e in elems:
         if e[0] == "fixed":
             tf = tf @ e[1]
             continue
-        _, ax, name = e
+        ax, name = e[1], e[2]
         c = locked.get(k, locked.get(name)) if locked else None
         k += 1
         if c is not None:                                            # held joint: a constant rotation
             tf = tf @ rotation(ax, c)
         else:
             G.append(_frame_on_axis(tf[:3, 3].copy(), tf[:3, :3] @ np.asarray(ax, float)))
-            names.append(name)
+            names.append(name); lims.append(e[3] if len(e) > 3 else None)
     if len(G) != 6:
         raise ValueError(f"UfcaIK needs exactly 6 free revolute joints, got {len(G)} "
                          "(hold the extra joints with locked={index or name: angle})")
     Fs = [np.linalg.inv(G[i]) @ G[i + 1] for i in range(5)] + [np.linalg.inv(G[5]) @ tf]
+    _chain_to_BF.limits = lims
     return G[0], Fs, names
 
 
 def _parse_urdf(path, base_link=None, tip_link=None):
-    """joints from base_link to tip_link as ('fixed', origin) / ('rev', axis, name) elements"""
+    """joints from base_link to tip_link as ('fixed', origin) / ('rev', axis, name, limits) elements; limits is (lower,
+    upper) in radians for a revolute joint whose <limit> gives lower < upper, None otherwise (continuous joints)"""
     root = ET.parse(path).getroot()
     joints = {}                                                      # child link -> joint element
     for j in root.findall("joint"):
@@ -239,7 +251,9 @@ def _parse_urdf(path, base_link=None, tip_link=None):
         if jt in ("revolute", "continuous"):
             a = j.find("axis")
             ax = [float(v) for v in (a.get("xyz") if a is not None else "1 0 0").split()]
-            elems.append(("rev", ax, j.get("name")))
+            l = j.find("limit") if jt == "revolute" else None
+            lim = (float(l.get("lower", 0)), float(l.get("upper", 0))) if l is not None else None
+            elems.append(("rev", ax, j.get("name"), lim if lim is not None and lim[0] < lim[1] else None))
         elif jt != "fixed":
             raise ValueError(f"URDF: joint {j.get('name')} of type {jt} is not supported")
     return elems
@@ -273,6 +287,23 @@ def _urdf_chain(path, base_link=None, tip_link=None, locked=None):
     locked={joint name or index among the revolute joints: angle}."""
     B, Fs, _ = _chain_to_BF(_parse_urdf(path, base_link, tip_link), locked)
     return B, Fs
+
+
+def _urdf_chain_limits(path, base_link=None, tip_link=None, locked=None):
+    """as _urdf_chain, with the joint limits of the six free joints: B, Fs, [(lower, upper) or None, ...]"""
+    B, Fs, _ = _chain_to_BF(_parse_urdf(path, base_link, tip_link), locked)
+    return B, Fs, list(_chain_to_BF.limits)
+
+
+def _limits(limits):
+    """joint limits as two arrays and a mask of the joints that have one (lower < upper), or None if no joint has one"""
+    if limits is None: return None
+    if len(limits) != 6: raise ValueError("limits needs six entries, each (lower, upper) in radians or None")
+    lo, hi = np.zeros(6), np.zeros(6)
+    for c, l in enumerate(limits):
+        if l is not None and float(l[0]) < float(l[1]): lo[c], hi[c] = float(l[0]), float(l[1])
+    has = lo < hi
+    return (lo, hi, has) if has.any() else None
 
 
 # ---------------------------------------------------------------- the solver
@@ -322,9 +353,11 @@ def _left_B(Gi):
 
 
 class UfcaIK:
-    def __init__(self, B, Fs, tol=1e-12, kept=None, seed=0):
+    def __init__(self, B, Fs, tol=1e-12, kept=None, seed=0, limits=None):
         """kept: None (choose automatically) or the index k of a kept triple, joints (k+3, k+4, k+5) counted cyclically;
-        tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged)"""
+        tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged);
+        limits: None or six entries (lower, upper) in radians or None: they set the form and the order of the solutions"""
+        self._lim = _limits(limits)
         self.B, self.Fs, self.tol = np.asarray(B, float), [np.asarray(F, float) for F in Fs], tol
         size = sum(np.linalg.norm(F[:3, 3]) for F in self.Fs)          # sum of the lengths of the six link offsets
         self.unit = 1e-3 if size > 50 else 1.0                          # no arm is 50 m long: the lengths are in millimeters
@@ -333,17 +366,39 @@ class UfcaIK:
         for k in range(6):                                             # left sides that do not depend on the target
             G = self._Fm[k:5] + [None] + self._Fm[:k]; Gi = self.Fi[k:5] + [None] + self.Fi[:k]
             self._L[k] = (_left_A(G) if k not in (1, 2, 3) else None, _left_B(Gi) if k not in (2, 3, 4) else None)
-        self.triples = list(_ORDER) if kept is None else [kept]
-        self._free = kept is None                                       # the 24 x 24 path may choose among the six triples
-        if kept is None: self._select(seed)
+        self._kept, self._free, self._seed = kept, kept is None, seed  # free: the set of retained joints is chosen per target
+        self._np, self._nf, self._stale = [0] * 6, [0] * 6, 0           # passes and failures of the 16 x 16 problem of each set
 
     @classmethod
-    def from_dh(cls, *a, **k):
-        return cls(*_dh_chain(*a, **k))
+    def from_dh(cls, *a, limits=None, **k):
+        return cls(*_dh_chain(*a, **k), limits=limits)
 
     @classmethod
-    def from_urdf(cls, *a, **k):
-        return cls(*_urdf_chain(*a, **k))
+    def from_urdf(cls, *a, limits=None, **k):
+        """the joint limits are read from the file; limits=... replaces them"""
+        B, Fs, lim = _urdf_chain_limits(*a, **k); return cls(B, Fs, limits=lim if limits is None else limits)
+
+    @property
+    def limits(self):
+        """the joint limits in use: six entries (lower, upper) or None; None if no joint has one"""
+        if self._lim is None: return None
+        lo, hi, has = self._lim; return [(float(lo[c]), float(hi[c])) if has[c] else None for c in range(6)]
+
+    def _order(self, S):
+        """the solutions S in their fixed order, how many lie inside the joint limits (all of them without limits), and the
+        margin of each (infinite without limits)"""
+        m = None
+        if self._lim is not None and len(S):
+            lo, hi, h = self._lim; S = S.copy()
+            S[:, h] += 2 * np.pi * np.round((0.5 * (lo[h] + hi[h]) - S[:, h]) / (2 * np.pi))    # the turn nearest to the middle of the range
+            m = (np.minimum(S[:, h] - lo[h], hi[h] - S[:, h]) / (hi[h] - lo[h])).min(1)
+        rows = S.tolist()
+
+        def before(i, j):
+            if m is not None and abs(m[i] - m[j]) > 1e-12: return -1 if m[i] > m[j] else 1
+            return next((-1 if rows[i][c] < rows[j][c] else 1 for c in range(6) if abs(rows[i][c] - rows[j][c]) > 1e-9), 0)
+        idx = sorted(range(len(rows)), key=functools.cmp_to_key(before))
+        return S[idx], (len(S) if m is None else int((m >= 0).sum())), (np.full(len(S), np.inf) if m is None else m[idx])
 
     def fk(self, q):
         q = np.asarray(q, float); M = _fk_batch(np.atleast_2d(q), self.Fs, self.B); return M[0] if q.ndim == 1 else M
@@ -353,13 +408,57 @@ class UfcaIK:
         """the loop started at joint k + 1: link transforms G1 .. G6; the target (in meters) sits in G[5 - k]"""
         return self._Fm[k:5] + [self._Fm[5] @ np.linalg.inv(T) @ self._Bm] + self._Fm[:k]
 
-    def _select(self, seed, trials=3):
-        """order the kept triples: those whose 16 x 16 pencil is regular on random targets first (cheapest first)"""
-        rng = np.random.default_rng(seed); Ts = _fk_batch(rng.uniform(-np.pi, np.pi, (trials, 6)), self._Fm, self._Bm); good = []
+    # Since version 0.2.0 nothing is tested at construction.  For a target, the 16 x 16 problem of ONE set of retained joints is
+    # tried; if its rank test fails, the 24 x 24 path is used, which chooses among the six sets by itself.  Which set is tried
+    # is decided from the passes and failures that the solves have counted (old counts fade), so a set that keeps failing
+    # gives way to the next one.  The counts only decide which set is tried first, never whether a solution is found.
+    def _qualifies(self, k):
+        """a set qualifies unless it has failed twice or more and in more than one eighth of its counted tries"""
+        f, n = self._nf[k], self._nf[k] + self._np[k]; return not (f >= 2 and f * 8 > n)
+
+    def _first_set(self, solving=False):
+        """the set whose 16 x 16 problem is tried: the first one in _ORDER that qualifies; if none does, the one with the
+        smallest share of failures if that share is below one half, else None (the 24 x 24 path at once)"""
+        best, share = None, 0.5
         for k in _ORDER:
-            if all(self.roots_q4_16(self.equations(self.chain(k, T), k)[0])[1] for T in Ts): good.append(k)
-        self.triples = good                                            # may be empty: then only the 24 x 24 path is used
-        self.kept = good[0] if good else 0
+            if self._qualifies(k): return k
+            f = self._nf[k] / (self._nf[k] + self._np[k])
+            if f < share: best, share = k, f
+        if solving:
+            self._stale += 1
+            if self._stale > 4096: self._np, self._nf, self._stale = [0] * 6, [0] * 6, 0      # look at the sets again
+        return best
+
+    def _learn(self, k, passed):
+        if passed: self._np[k] += 1
+        else: self._nf[k] += 1
+        if self._np[k] + self._nf[k] >= 64: self._np[k] //= 2; self._nf[k] //= 2              # old counts fade
+
+    def settle(self):
+        """the first counts, from three random targets of the arm itself: the set that a solve would try is tried on them
+        until it has three counted tries.  Optional: the choice of the first solves then does not rest on the caller's targets."""
+        if not self._free: return
+        Ts = None
+        for _ in range(18):
+            k = self._first_set()
+            if k is None: return
+            n = self._np[k] + self._nf[k]
+            if n >= 3: return
+            if Ts is None: Ts = _fk_batch(np.random.default_rng(self._seed).uniform(-np.pi, np.pi, (3, 6)), self._Fm, self._Bm)
+            self._learn(k, self.roots_q4_16(self.equations(self.chain(k, Ts[n]), k)[0])[1])
+
+    @property
+    def triples(self):
+        """the sets of retained joints that qualify at present, in the order in which they would be tried (the first one is
+        tried by the next solve); makes the first counts if there are none"""
+        if not self._free: return [self._kept]
+        self.settle(); good = [k for k in _ORDER if self._qualifies(k)]
+        return good if good else ([self._first_set()] if self._first_set() is not None else [])
+
+    @property
+    def counts(self):
+        """passes and failures of the 16 x 16 problem of each of the six sets, as counted so far"""
+        return list(self._np), list(self._nf)
 
     # ------------------------------------------------------------------ step 1: the merged equations
     def equations(self, G, k=None):
@@ -506,13 +605,14 @@ class UfcaIK:
 
     def ik(self, T, info=None):
         T = _in_meters(T, self.unit); path = 16; ok = False; th4 = np.zeros(0); self._continuum = False
-        tries = self.triples + ([j for j in _ORDER if j not in self.triples] if self._free else [])
-        for k in tries:                                                 # the first triple with a regular 16 x 16 pencil: the
-            G = self.chain(k, T); R, W = self.equations(G, k); th4, ok = self.roots_q4_16(R)   # kept ones, then the others
-            if ok: break
-        if not ok:                                                      # none: the 24 x 24 path, on the triple whose problem is
-            path = 24; best = None                                      # the best conditioned (the first good one in the order)
-            cands = self.triples + [j for j in _ORDER if j not in self.triples] if self._free else (self.triples or [0])
+        k = self._first_set(True) if self._free else self._kept
+        if k is not None:                                               # the 16 x 16 problem of one set of retained joints
+            G = self.chain(k, T); R, W = self.equations(G, k); th4, ok = self.roots_q4_16(R)
+            if self._free: self._learn(k, ok)
+        if not ok:                                                      # its rank test fails: the 24 x 24 path, on the set whose
+            path = 24; best = None                                      # problem is the best conditioned (the first good one in the
+            good = [j for j in _ORDER if self._qualifies(j)]            # order: the sets that qualify, then the others)
+            cands = good + [j for j in _ORDER if j not in good] if self._free else [self._kept]
             for k in cands:
                 G = self.chain(k, T); R, W = self.equations(G, k); th4, ok, cn = self.roots_q4_24c(R)
                 if best is None or cn < best[0]: best = (cn, k)
@@ -522,11 +622,12 @@ class UfcaIK:
         cand = []
         for t4 in th4:
             cand += [q for (t3, t5) in self.read_q3q5(R, t4) for q in self.complete(G, W, t3, t4, t5)]
-        S = np.zeros((0, 6))
+        S = np.zeros((0, 6)); inside = 0; margin = np.zeros(0)
         if cand:
             Q = np.empty((len(cand), 6)); Q[:, list(range(k, 6)) + list(range(k))] = np.array(cand)  # back to the original numbering
             S = self.refine(Q, T)
-        if info is not None: info.update(regular=ok and not self._continuum, rows=len(R), roots_q4=len(th4), path=path, kept=k)
+            S, inside, margin = self._order(S)                           # a fixed order, whichever set has solved the target
+        if info is not None: info.update(regular=ok and not self._continuum, rows=len(R), roots_q4=len(th4), path=path, kept=k, inside=inside, margin=margin)
         return S
 
     def residual(self, q, T):
