@@ -16,7 +16,7 @@ np.set_printoptions(precision=4, suppress=True)
 def show(name, ik, rng):
     q = rng.uniform(-np.pi, np.pi, 6)
     T = ik.fk(q)
-    sols = ik.ik(T)
+    sols = ik.ik(T, include_near_singular=True)  # compare against the original angles even near singularities
     found = any(np.linalg.norm((s - q + np.pi) % (2 * np.pi) - np.pi) < 1e-6 for s in sols)
     print(f"{name}: {len(sols)} solutions, max pose residual {ik.residual(sols, T).max():.1e}, "
           f"generating angles among them: {found}")

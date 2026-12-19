@@ -4,7 +4,9 @@
 //   FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6        4x4 matrices, row-major double[16]
 //
 //   ufcaik_init(B, Fs, robot)                 once per robot (left sides of the two write-ups)
-//   ufcaik_solve(robot, T, Q, info)           all solutions for one target; returns their number, Q[i*6 + j]
+//   ufcaik_solve(robot, T, Q, info)           all solutions found; returns their number, Q[i*6 + j]
+//   ufcaik_solve_ex(robot, T, Q, info, include_near_singular, mask, filtered)   0 leaves near-singular rows out
+//   ufcaik_near_singular(robot, Q, n, mask)   optional check of the n returned configurations, one byte per row
 //   ufcaik_bench(robot, Ts, n, reps, nsol)    seconds for reps * n solves (timed inside)
 //   ufcaik_solve_batch(robot, Ts, n, Q, cnt, nthreads)   many targets on several threads
 //   ufcaik_settle(robot)                      fixes which set of retained joints is tried first (see below); optional
@@ -31,12 +33,14 @@
 // first targets one after the other and then tries the same set for all the others, so that its result does not depend on
 // the number of threads or on their timing.  A robot may be shared between threads at any time: the counts are atomic.
 //
-// Lengths are in meters and angles in radians.  An arm whose six link offsets add up to more than 50 is taken to be
-// given in millimeters: the arm and every target are then converted to meters inside.  Two joint vectors closer than
+// Lengths must be in meters and angles in radians. A sum of the six link offset lengths above 50 m disables
+// the robot until a valid init or relink. The void functions warn on stderr. The corresponding ufcaik_try_init
+// and ufcaik_try_relink return 1 on success or 0 for callers that report errors themselves. Two joint vectors closer than
 // 1e-5 rad (norm of the six joint differences) are one solution and are returned once.
 //
 // Build (MinGW):  g++ -O3 -march=native -shared -static -o ufca_ik.dll ufca_ik.cpp
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <chrono>
 #include <algorithm>
@@ -77,7 +81,7 @@ struct Robot {
     double CG[3], SG[3], D3[9];
     double tol;                            // largest pose residual of a returned solution
     double lo[6], hi[6]; int nlim;         // joint limits [rad]; joint c has one if lo[c] < hi[c]; nlim: how many joints have one
-    double unit;                           // 1, or 1e-3 when the lengths were given in millimeters (B, F are in meters)
+    bool valid;                            // false after a rejected init or relink
 };
 
 // ---------------------------------------------------------------- 4x4 helpers
@@ -648,9 +652,82 @@ int complete(const Chain& ch, const double* W, double t3, double t4, double t5, 
     return cnt;
 }
 
-// Newton steps on the 12 pose residuals (Gauss-Newton through the 6 x 6 normal equations); returns the final max residual
-double polish(const Robot& rb, const double* T, double* q, double* jcond) {   // *jcond: condition number of J^T J at the last step
-    double res = 1e300;
+// The Gauss-Newton step: min ||J step - r|| by Householder QR (J and r are overwritten).  QR keeps the condition number of J,
+// where the normal equations J^T J would square it.  The upper triangle of J is left holding R for the test below.
+bool qr_step(double J[12][6], double r[12], double step[6]) {
+    for (int k = 0; k < 6; ++k) {
+        double norm2 = 0;
+        for (int i = k; i < 12; ++i) norm2 += J[i][k] * J[i][k];
+        if (!(norm2 > 1e-28) || !std::isfinite(norm2)) return false;
+        const double beta = -std::copysign(std::sqrt(norm2), J[k][k]);
+        const double v = J[k][k] - beta, tau = -v / beta;
+        J[k][k] = beta;
+        // The Householder vector has an implicit leading 1.
+        for (int i = k + 1; i < 12; ++i) J[i][k] /= v;
+        for (int j = k + 1; j < 6; ++j) {
+            double s = J[k][j];
+            for (int i = k + 1; i < 12; ++i) s += J[i][k] * J[i][j];
+            s *= tau;
+            J[k][j] -= s;
+            for (int i = k + 1; i < 12; ++i) J[i][j] -= s * J[i][k];
+        }
+        double s = r[k];
+        for (int i = k + 1; i < 12; ++i) s += J[i][k] * r[i];
+        s *= tau;
+        r[k] -= s;
+        for (int i = k + 1; i < 12; ++i) r[i] -= s * J[i][k];
+    }
+    for (int i = 5; i >= 0; --i) {
+        for (int j = i + 1; j < 6; ++j) r[i] -= J[i][j] * step[j];
+        step[i] = r[i] / J[i][i];
+        if (!std::isfinite(step[i])) return false;
+    }
+    return true;
+}
+
+// True if cond_1(J^T J) > 1e14 (a multiple solution or a point of a continuum), from R alone: J^T J = R^T R.
+bool singular_jacobian(const double R[12][6]) {
+    constexpr double limit = 1e14;
+    // Bound each absolute row sum of U = inv(R) by back substitution.
+    // cond_1(R^T R) <= 6 ||R||_F^2 ||U||_F^2 <= 6 f g.
+    double bound[6], f = 0, g = 0;
+    for (int i = 5; i >= 0; --i) {
+        double s = 1;
+        f += R[i][i] * R[i][i];
+        for (int j = i + 1; j < 6; ++j) {
+            s += std::fabs(R[i][j]) * bound[j];
+            f += R[i][j] * R[i][j];
+        }
+        bound[i] = s / std::fabs(R[i][i]);
+        g += bound[i] * bound[i];
+    }
+    if (6 * f * g < 0.99 * limit) return false;
+
+    // The bound is not decisive: compute the column sums of R^T R and U U^T.
+    double U[6][6];
+    for (int i = 5; i >= 0; --i) {
+        U[i][i] = 1 / R[i][i];
+        for (int j = i + 1; j < 6; ++j) {
+            double z = 0;
+            for (int k = i + 1; k <= j; ++k) z += R[i][k] * U[k][j];
+            U[i][j] = -z * U[i][i];
+        }
+    }
+    double a[6] = {}, b[6] = {};
+    for (int i = 0; i < 6; ++i) for (int j = i; j < 6; ++j) {
+        double v = 0, w = 0;
+        for (int k = 0; k <= i; ++k) v += R[k][i] * R[k][j];
+        for (int k = j; k < 6; ++k) w += U[i][k] * U[j][k];
+        a[i] += std::fabs(v); b[i] += std::fabs(w);
+        if (i != j) { a[j] += std::fabs(v); b[j] += std::fabs(w); }
+    }
+    const double cond = (*std::max_element(a, a + 6)) * (*std::max_element(b, b + 6));
+    return !std::isfinite(cond) || cond > limit;
+}
+
+// Gauss-Newton on the 12 pose residuals; returns the final max residual.  singular: the Jacobian is singular at the result.
+double polish(const Robot& rb, const double* T, double* q, bool& singular) {
+    double res = 1e300, J[12][6];
     for (int it = 0; it < 31; it++) {                                          // 7 steps; more only while the pose is not yet met
         double M[16], tmp[16], wax[6][3], org[6][3];
         std::memcpy(M, rb.B, sizeof M);
@@ -665,7 +742,6 @@ double polish(const Robot& rb, const double* T, double* q, double* jcond) {   //
         for (int i = 0; i < 3; i++) { r[i] = M[i * 4 + 3] - T[i * 4 + 3]; for (int j = 0; j < 3; j++) r[3 + i * 3 + j] = M[i * 4 + j] - T[i * 4 + j]; }
         for (int i = 0; i < 12; i++) res = std::max(res, std::fabs(r[i]));
         if ((res < 2e-15 && it > 0) || (it >= 6 && res < 1e-12) || it == 30) break;
-        double J[12][6];
         for (int k = 0; k < 6; k++) {
             const double* w = wax[k]; double d[3] = {M[3] - org[k][0], M[7] - org[k][1], M[11] - org[k][2]};
             J[0][k] = w[1] * d[2] - w[2] * d[1]; J[1][k] = w[2] * d[0] - w[0] * d[2]; J[2][k] = w[0] * d[1] - w[1] * d[0];
@@ -674,15 +750,13 @@ double polish(const Robot& rb, const double* T, double* q, double* jcond) {   //
                 J[3 + j][k] = w[1] * c2 - w[2] * c1; J[6 + j][k] = w[2] * c0 - w[0] * c2; J[9 + j][k] = w[0] * c1 - w[1] * c0;
             }
         }
-        double N[36], g[6];
-        for (int a = 0; a < 6; a++) { double s = 0; for (int i = 0; i < 12; i++) s += J[i][a] * r[i]; g[a] = s; for (int b2 = 0; b2 < 6; b2++) { double t = 0; for (int i = 0; i < 12; i++) t += J[i][a] * J[i][b2]; N[a * 6 + b2] = t; } }
-        double X[6 * 7];                                                       // right-hand sides: the gradient and the identity
-        for (int a = 0; a < 6; a++) { X[a * 7] = g[a]; for (int b2 = 0; b2 < 6; b2++) X[a * 7 + 1 + b2] = a == b2 ? 1.0 : 0.0; }
-        *jcond = solve_cond(N, 6, X, 1);
-        if (*jcond >= 1e300) break;
-        double mx = 0; for (int a = 0; a < 6; a++) { q[a] -= X[a * 7]; mx = std::max(mx, std::fabs(X[a * 7])); }
+        double step[6];
+        if (!qr_step(J, r, step)) { singular = true; return res; }
+        double mx = 0;
+        for (int a = 0; a < 6; ++a) { q[a] -= step[a]; mx = std::max(mx, std::fabs(step[a])); }
         if (mx < 1e-15) { it = 29; }
     }
+    singular = res < rb.tol && singular_jacobian(J);
     return res;
 }
 
@@ -747,10 +821,55 @@ int fallback24(const Robot& rb, const double* T, Chain& ch, Work& wk, double* th
     return n4;
 }
 
+// Spatial Jacobian in the reference frame of B, in meters. Each row of jt is
+// one joint twist [origin x axis, axis]. Joint 6 cannot change any of the axes.
+bool near_singular(const Robot& rb, const double* q) {
+    constexpr double threshold = 1e-3;
+    double M[16], tmp[16], jt[6][6], L[6][6];
+    std::memcpy(M, rb.B, sizeof M);
+    for (int i = 0; i < 6; ++i) {
+        const double x = M[2], y = M[6], z = M[10];
+        jt[i][0] = M[7] * z - M[11] * y;
+        jt[i][1] = M[11] * x - M[3] * z;
+        jt[i][2] = M[3] * y - M[7] * x;
+        jt[i][3] = x; jt[i][4] = y; jt[i][5] = z;
+        if (i < 5) {
+            rz_left(std::cos(q[i]), std::sin(q[i]), rb.F[i], tmp);
+            mul44(M, tmp, M);
+        }
+    }
+    // J^T J - threshold^2 I is positive definite exactly when sigma_min > threshold.
+    // Cholesky checks this inequality without computing the singular values.
+    for (int i = 0; i < 6; ++i) for (int j = 0; j <= i; ++j) {
+        double v = 0;
+        for (int k = 0; k < 6; ++k) v += jt[i][k] * jt[j][k];
+        if (i == j) v -= threshold * threshold;
+        for (int k = 0; k < j; ++k) v -= L[i][k] * L[j][k];
+        if (i == j) {
+            if (!(v > 0) || !std::isfinite(v)) return true;
+            L[i][i] = std::sqrt(v);
+        } else L[i][j] = v / L[j][j];
+    }
+    return false;
+}
+
+// Applied to the final list, after the counting, the merging of duplicates and the ordering.
+struct OutputOptions {
+    bool include_near;
+    unsigned char* mask = nullptr;  // one byte per returned row
+    int* filtered = nullptr;        // number of rows excluded
+};
+
 // force16: -2 = the triple is chosen from the counts; otherwise this triple is tried (-1: none).  tally (12 ints, may be null):
 // the outcome of the 16 x 16 try is counted there, passes in [k] and failures in [6 + k], and the counts of the robot are left as they are.
 // A failure is counted only if the solve ends with the target reported as regular.
-int solve_meters(const Robot& rb, const double* T, double* Qout, int* info, int force16 = -2, int* tally = nullptr) {   // all solutions; the target in meters
+int solve(const Robot& rb, const double* T, double* Qout, int* info, int force16 = -2, int* tally = nullptr,
+          OutputOptions output = {true}) {
+    if (output.filtered) *output.filtered = 0;
+    if (!rb.valid) {
+        if (info) std::fill_n(info, 7, 0);
+        return 0;
+    }
     Work wk; Chain ch; double th4[24]; bool regular = false; int n4 = 0, kk = 0; wk.path = 16; wk.n = 0;
     const int k16 = g_kept >= 0 ? g_kept : force16 >= -1 ? force16 : first_set(rb, true);
     if (g_stage < 1) {                                                     // profiling: the equations of the first triple only
@@ -778,9 +897,10 @@ int solve_meters(const Robot& rb, const double* T, double* Qout, int* info, int 
     for (int i = 0; i < nc; i++) {
         double q[6];
         for (int j = 0; j < 6; j++) q[(kk + j) % 6] = cand[i * 6 + j];     // back to the original numbering of the joints
-        double jc = 0, res = polish(rb, T, q, &jc);
+        bool singular = false;
+        double res = polish(rb, T, q, singular);
         if (res >= rb.tol) continue;                                           // not converged on the target: no solution
-        if (jc > 1e14) cont = true;                                            // a solution with a singular Jacobian: the target is not regular
+        if (singular) cont = true;
         for (int j = 0; j < 6; j++) q[j] = wrap(q[j]);
         int same = -1;                                                         // a solution already kept that is closer than 1e-5 rad
         for (int s = 0; s < ns && same < 0; s++) {
@@ -816,33 +936,42 @@ int solve_meters(const Robot& rb, const double* T, double* Qout, int* info, int 
         while (j > 0 && before(j - 1)) { std::memcpy(Qout + j * 6, Qout + (j - 1) * 6, sizeof q); mg[j] = mg[j - 1]; j--; }
         std::memcpy(Qout + j * 6, q, sizeof q); mg[j] = m;
     }
+    if (!output.include_near || output.mask) {
+        int kept = 0;
+        for (int i = 0; i < ns; ++i) {
+            const bool near = near_singular(rb, Qout + 6 * i);
+            if (near && !output.include_near) {
+                inside -= mg[i] >= 0;
+                continue;
+            }
+            if (output.mask) output.mask[kept] = near;
+            if (kept != i) std::copy_n(Qout + 6 * i, 6, Qout + 6 * kept);
+            ++kept;
+        }
+        if (output.filtered) *output.filtered = ns - kept;
+        ns = kept;
+    }
     if (info) { info[0] = (regular && !cont) ? 1 : 0; info[1] = wk.n; info[2] = n4; info[3] = nc; info[4] = wk.path; info[5] = kk; info[6] = inside; }
     return ns;
-}
-
-int solve(const Robot& rb, const double* T, double* Qout, int* info, int force16 = -2, int* tally = nullptr) {
-    if (rb.unit == 1.0) return solve_meters(rb, T, Qout, info, force16, tally);
-    double Tm[16]; std::memcpy(Tm, T, sizeof Tm);                          // an arm given in millimeters: the target too
-    for (int r = 0; r < 3; r++) Tm[r * 4 + 3] *= rb.unit;
-    return solve_meters(rb, Tm, Qout, info, force16, tally);
 }
 }  // namespace
 
 API int ufcaik_robot_size() { return (int)sizeof(Robot); }
 
 namespace {
+const char LENGTH_WARNING[] = "Warning: UFCA-IK requires lengths in meters. The six link offsets total more than 50 m. Check the model and target units.\n";
+
 // the links of the robot and everything that follows from them alone
-void set_links(Robot& rb, const double* B, const double* Fs) {
-    std::memcpy(rb.B, B, sizeof rb.B);
-    rb.tol = 1e-12;                                                            // a candidate is a solution only when the polish has converged
+bool set_links(Robot& rb, const double* B, const double* Fs) {
     double size = 0;                                                           // sum of the lengths of the six link offsets
     for (int i = 0; i < 6; i++) { const double* t = Fs + 16 * i; size += std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]); }
-    rb.unit = size > 50 ? 1e-3 : 1.0;                                          // no arm is 50 m long: the lengths are in millimeters
-    for (int r = 0; r < 3; r++) rb.B[r * 4 + 3] *= rb.unit;
+    rb.valid = size <= 50;
+    if (!rb.valid) return false;
+    std::memcpy(rb.B, B, sizeof rb.B);
+    rb.tol = 1e-12;
     inv_rigid(rb.B, rb.Bi);
     for (int i = 0; i < 6; i++) {
         std::memcpy(rb.F[i], Fs + 16 * i, sizeof rb.F[i]);
-        for (int r = 0; r < 3; r++) rb.F[i][r * 4 + 3] *= rb.unit;
         inv_rigid(rb.F[i], rb.Fi[i]);
     }
     Chain ch; double I4[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -851,6 +980,7 @@ void set_links(Robot& rb, const double* B, const double* Fs) {
         if (constA(k)) left_A(rb, ch.G, rb.Lk[k][0]);
         if (constB(k)) left_B(rb, ch.Gi, rb.Lk[k][1]);
     }
+    return true;
 }
 
 // The first counts, from three random targets of the arm itself: the triple that a solve would try is tried on them until it has
@@ -859,6 +989,7 @@ void set_links(Robot& rb, const double* B, const double* Fs) {
 // The targets are solved completely, so a failure is counted as in any solve: only if the target is reported as regular.  On
 // an arm whose targets are all degenerate nothing is counted, and the three targets are tried once.
 void settle(const Robot& rb) {
+    if (!rb.valid) return;
     unsigned long long st = 0x9E3779B97F4A7C15ULL;
     auto rnd = [&]() { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (double)(st >> 11) / 9007199254740992.0 * 2 - 1; };
     double Ts[3][16]; bool made = false; int skipped[6] = {0, 0, 0, 0, 0, 0};  // tries of a triple that were not counted
@@ -874,13 +1005,13 @@ void settle(const Robot& rb) {
             }
             made = true;
         }
-        double Q[32 * 6]; solve_meters(rb, Ts[at], Q, nullptr, k);            // tries triple k and counts as any solve does
+        double Q[32 * 6]; solve(rb, Ts[at], Q, nullptr, k);            // tries triple k and counts as any solve does
         if (rb.np[k].load(std::memory_order_relaxed) + rb.nf[k].load(std::memory_order_relaxed) == n) skipped[k]++;
     }
 }
 }  // namespace
 
-API void ufcaik_init(const double* B, const double* Fs, void* robot) {
+API int ufcaik_try_init(const double* B, const double* Fs, void* robot) {
     Robot& rb = *new (robot) Robot;
     for (int a = 0; a < 3; a++) { rb.CG[a] = std::cos(2 * PI * a / 3); rb.SG[a] = std::sin(2 * PI * a / 3); rb.D3[a] = 1.0 / 3; rb.D3[3 + a] = 2 * rb.CG[a] / 3; rb.D3[6 + a] = 2 * rb.SG[a] / 3; }
     unsigned long long st = 88172645463325252ULL;                             // xorshift: generic fixed matrices
@@ -892,12 +1023,19 @@ API void ufcaik_init(const double* B, const double* Fs, void* robot) {
     for (int c = 0; c < 6; c++) rb.lo[c] = rb.hi[c] = 0;                       // no joint limits
     rb.nlim = 0;
     rb.stale.store(0, std::memory_order_relaxed);
-    set_links(rb, B, Fs);
+    return set_links(rb, B, Fs);
+}
+
+API void ufcaik_init(const double* B, const double* Fs, void* robot) {
+    if (!ufcaik_try_init(B, Fs, robot)) std::fputs(LENGTH_WARNING, stderr);
 }
 
 // New links for a robot that was initialized: the counts of the six kept triples are kept.  For a family of arms that differ
 // in the shape of a link only (one joint of a longer chain held at different angles), each of which is solved once.
-API void ufcaik_relink(const double* B, const double* Fs, void* robot) { set_links(*(Robot*)robot, B, Fs); }
+API int ufcaik_try_relink(const double* B, const double* Fs, void* robot) { return set_links(*(Robot*)robot, B, Fs); }
+API void ufcaik_relink(const double* B, const double* Fs, void* robot) {
+    if (!ufcaik_try_relink(B, Fs, robot)) std::fputs(LENGTH_WARNING, stderr);
+}
 
 API void ufcaik_settle(const void* robot) { settle(*(const Robot*)robot); }
 
@@ -919,26 +1057,59 @@ API void ufcaik_margins(const void* robot, const double* Q, int n, double* margi
     }
 }
 
-API int ufcaik_solve(const void* robot, const double* T, double* Q, int* info) { return solve(*(const Robot*)robot, T, Q, info); }
+// info: the seven entries of ufcaik_solve.  mask (32 bytes, one per row) and filtered (rows removed) may each be null.
+API int ufcaik_solve_ex(const void* robot, const double* T, double* Q, int* info, int include_near_singular,
+                        unsigned char* mask, int* filtered) {
+    return solve(*(const Robot*)robot, T, Q, info, -2, nullptr, {include_near_singular != 0, mask, filtered});
+}
+API int ufcaik_solve(const void* robot, const double* T, double* Q, int* info) {
+    return ufcaik_solve_ex(robot, T, Q, info, 1, nullptr, nullptr);
+}
 
-API double ufcaik_bench(const void* robot, const double* Ts, int n, int reps, long long* nsol) {
+// 1 if one of the n joint vectors Q is near singular, else 0.  mask (n bytes) flags each row; with mask null the test stops
+// at the first flagged row.
+API int ufcaik_near_singular(const void* robot, const double* Q, int n, unsigned char* mask) {
+    const Robot& rb = *(const Robot*)robot;
+    bool any = false;
+    for (int i = 0; i < n; ++i) {
+        const bool flag = rb.valid && near_singular(rb, Q + 6 * i);
+        if (mask) mask[i] = flag;
+        else if (flag) return 1;
+        any |= flag;
+    }
+    return any;
+}
+
+API double ufcaik_bench_ex(const void* robot, const double* Ts, int n, int reps, long long* nsol, int include_near_singular) {
     const Robot& rb = *(const Robot*)robot; double Q[32 * 6]; long long tot = 0;
+    if (!rb.valid) { if (nsol) *nsol = 0; return 0; }
     auto t0 = std::chrono::steady_clock::now();
-    for (int r = 0; r < reps; r++) for (int i = 0; i < n; i++) tot += solve(rb, Ts + 16 * i, Q, nullptr);
+    for (int r = 0; r < reps; r++) for (int i = 0; i < n; i++)
+        tot += ufcaik_solve_ex(robot, Ts + 16 * i, Q, nullptr, include_near_singular, nullptr, nullptr);
     double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (nsol) *nsol = tot;
     return dt;
 }
+API double ufcaik_bench(const void* robot, const double* Ts, int n, int reps, long long* nsol) {
+    return ufcaik_bench_ex(robot, Ts, n, reps, nsol, 1);
+}
 
 // n targets on nthreads threads: Q[i*32*6 ...] and cnt[i] per target; returns the seconds spent
-API double ufcaik_solve_batch(const void* robot, const double* Ts, int n, double* Q, int* cnt, int nthreads) {
+API double ufcaik_solve_batch_ex(const void* robot, const double* Ts, int n, double* Q, int* cnt, int nthreads,
+                                 int include_near_singular) {
     const Robot& rb = *(const Robot*)robot; auto t0 = std::chrono::steady_clock::now();
+    if (!rb.valid) { std::fill_n(cnt, n, 0); return 0; }
     // The first targets are solved one after the other and are learned from.  The triple that the counts then name is tried for
     // all the others; the threads only count, and their counts are added to those of the robot when all have finished.  The
     // result therefore does not depend on the number of threads or on their timing.
-    const int n0 = std::min(n, 64); for (int i = 0; i < n0; i++) cnt[i] = solve(rb, Ts + 16 * i, Q + (size_t)i * 32 * 6, nullptr);
+    const OutputOptions output{include_near_singular != 0};
+    const int n0 = std::min(n, 64);
+    for (int i = 0; i < n0; i++) cnt[i] = solve(rb, Ts + 16 * i, Q + (size_t)i * 32 * 6, nullptr, -2, nullptr, output);
     const int k = first_set(rb), m = n - n0, nt = std::max(1, nthreads); std::vector<int> tally((size_t)nt * 12, 0);
-    auto work = [&](int t, int a, int b) { for (int i = a; i < b; i++) cnt[i] = solve(rb, Ts + 16 * i, Q + (size_t)i * 32 * 6, nullptr, k, &tally[(size_t)t * 12]); };
+    auto work = [&](int t, int a, int b) {
+        for (int i = a; i < b; i++)
+            cnt[i] = solve(rb, Ts + 16 * i, Q + (size_t)i * 32 * 6, nullptr, k, &tally[(size_t)t * 12], output);
+    };
     if (nt == 1) work(0, n0, n);
     else {
         std::vector<std::thread> th;
@@ -953,6 +1124,10 @@ API double ufcaik_solve_batch(const void* robot, const double* Ts, int n, double
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
+API double ufcaik_solve_batch(const void* robot, const double* Ts, int n, double* Q, int* cnt, int nthreads) {
+    return ufcaik_solve_batch_ex(robot, Ts, n, Q, cnt, nthreads, 1);
+}
+
 API void ufcaik_set_stage(int s) { g_stage = s; }
 API void ufcaik_set_fast(int f) { g_fast = f; }
 API void ufcaik_set_path(int p) { g_path = p; }
@@ -961,6 +1136,7 @@ API void ufcaik_set_kept(int k) { g_kept = k; }
 // solve); if none qualifies, the one that is tried all the same, if any.  counts: passes [k] and failures [6 + k] of each triple.
 API int ufcaik_triples(const void* robot, int* ks) {
     const Robot& rb = *(const Robot*)robot; int n = 0;
+    if (!rb.valid) return 0;
     for (int i = 0; i < 6; i++) if (qualifies(rb, KORDER[i])) ks[n++] = KORDER[i];
     if (n == 0) { const int k = first_set(rb); if (k >= 0) ks[n++] = k; }
     return n;

@@ -41,7 +41,8 @@ solution.
 
 ## Scoring a solver
 
-`evaluate.py` needs only NumPy.
+`evaluate.py` needs only NumPy. To score every reference branch it runs UFCA-IK with
+`include_near_singular=True`, which is also the default of the solver.
 
     python evaluate.py set_A.zip                 # runs the solver of this repository (NumPy) and scores it
     python evaluate.py set_A.zip --cpp           # the same with the compiled C++ core

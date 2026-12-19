@@ -1,6 +1,6 @@
 """ufca_ik: unified, fast, and complete algebraic inverse kinematics for 6R manipulators.
 
-All inverse kinematics solutions of a 6R manipulator of any geometry.
+Inverse kinematics of a 6R manipulator of any geometry. Near-singular solutions are returned and flagged.
 
 Requires only NumPy.  The chain may be given by DH parameters (standard or modified), by a URDF file, or directly by
 its transforms.  Arms with more than six revolute joints are solved with the extra joints held at given angles
@@ -8,8 +8,7 @@ its transforms.  Arms with more than six revolute joints are solved with the ext
 
     FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6, each joint turning about the z axis of its frame.
 
-Lengths are in meters and angles in radians.  An arm whose six link offsets add up to more than 50 is taken to be given in
-millimeters: the arm and every target are then converted to meters inside (fk and residual keep the unit of the arm).
+Lengths must be in meters and angles in radians.  A sum of the six link offset lengths above 50 m is rejected.
 Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are one solution and are returned once.
 The solutions come in a fixed order.  Without joint limits: by the first joint angle, then the second, and so on.  With
 joint limits (read from a URDF file, or given as limits=[(lower, upper) or None, ...] in radians): every angle of a joint
@@ -22,7 +21,8 @@ A joint whose range is wider than a whole turn has two angles inside its range f
 to the middle of the range is given.
 
     ik = UfcaIK.from_dh(d, a, alpha)          # or UfcaIK.from_urdf(path), UfcaIK(B, [F1, ..., F6])
-    Q = ik.ik(T)                                 # (n, 6): all solutions for the 4x4 target pose T
+    Q = ik.ik(T)                                 # (n, 6) for the 4x4 target pose T
+    Q = ik.ik(T, include_near_singular=False)     # leave near-singular solutions out
 
 Outline
     0. The loop  Rz(q1) F1 ... Rz(q6) F6 (T^-1 B) = I  can be started at any joint.  Starting at joint k+1 gives a chain
@@ -53,9 +53,12 @@ Outline
     6. info['regular'] is False when the target is reported as degenerate: no set passes the rank test and the fallback
        fails its test, an angle is not determined at a root, or the Jacobian is singular at a returned solution (a
        multiple solution or a point of a continuum).
+       info['near_singular'] reports whether any solution had spatial Jacobian sigma_min <= 1e-3 before filtering.
+       info['filtered_near_singular'] counts excluded rows. info['near_singular_mask'] follows the returned rows.
 """
 import functools
 import math
+import warnings
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -126,6 +129,22 @@ def _fk_batch(Q, Fs, B, frames=False):
     return (M, W, O) if frames else M
 
 
+def _near_singular_mask(Q, Fs, B):
+    """True for each solution in Q at which the smallest singular value of the spatial Jacobian (twists in the frame of B,
+    lengths in meters) is at most 1e-3."""
+    mask = np.zeros(len(Q), dtype=bool)
+    if len(Q):
+        _, w, o = _fk_batch(Q, Fs, B, frames=True)
+        jt = np.concatenate((np.cross(o, w), w), axis=2)
+        # J J^T - 1e-6 I has a Cholesky factor exactly when sigma_min > 1e-3
+        for i, a in enumerate(jt @ jt.transpose(0, 2, 1) - (1e-3)**2 * np.eye(6)):
+            try:
+                np.linalg.cholesky(a)
+            except np.linalg.LinAlgError:
+                mask[i] = True
+    return mask
+
+
 def _pose_res_batch(Q, Fs, B, T):
     """12 pose residuals (position, rotation matrix entries) per configuration"""
     M = _fk_batch(Q, Fs, B)
@@ -190,8 +209,10 @@ def _unique(qs, res=None, tol=1e-5):
     return out
 
 
-def _in_meters(M, unit):
-    M = np.array(M, float); M[..., :3, 3] *= unit; return M
+def _reject_link_lengths():
+    message = "UFCA-IK requires lengths in meters. The six link offsets total more than 50 m. Check the model and target units."
+    warnings.warn(message, UserWarning, stacklevel=3)
+    raise ValueError(message)
 
 
 def _chain_to_BF(elems, locked):
@@ -356,31 +377,33 @@ def _left_B(Gi):
 
 
 class UfcaIK:
-    def __init__(self, B, Fs, tol=1e-12, kept=None, seed=0, limits=None):
+    def __init__(self, B, Fs, tol=1e-12, kept=None, seed=0, limits=None, *, include_near_singular=True):
         """kept: None (choose automatically) or the index k of a kept triple, joints (k+3, k+4, k+5) counted cyclically;
         tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged);
         limits: None (or False) or six entries (lower, upper) in radians or None: they set the form and the order of the
         solutions"""
+        self.include_near_singular = bool(include_near_singular)
         self._lim = _limits(limits)
-        self.B, self.Fs, self.tol = np.asarray(B, float), [np.asarray(F, float) for F in Fs], tol
+        self.B, self.Fs, self.tol = np.array(B, float), [np.array(F, float) for F in Fs], tol
         size = sum(np.linalg.norm(F[:3, 3]) for F in self.Fs)          # sum of the lengths of the six link offsets
-        self.unit = 1e-3 if size > 50 else 1.0                          # no arm is 50 m long: the lengths are in millimeters
-        self._Bm, self._Fm = _in_meters(self.B, self.unit), [_in_meters(F, self.unit) for F in self.Fs]
-        self.Fi = [np.linalg.inv(x) for x in self._Fm]; self._L = {}
+        if size > 50:
+            _reject_link_lengths()
+        self.Fi = [np.linalg.inv(x) for x in self.Fs]; self._L = {}
         for k in range(6):                                             # left sides that do not depend on the target
-            G = self._Fm[k:5] + [None] + self._Fm[:k]; Gi = self.Fi[k:5] + [None] + self.Fi[:k]
+            G = self.Fs[k:5] + [None] + self.Fs[:k]; Gi = self.Fi[k:5] + [None] + self.Fi[:k]
             self._L[k] = (_left_A(G) if k not in (1, 2, 3) else None, _left_B(Gi) if k not in (2, 3, 4) else None)
         self._kept, self._free, self._seed = kept, kept is None, seed  # free: the set of retained joints is chosen per target
         self._np, self._nf, self._stale = [0] * 6, [0] * 6, 0           # passes and failures of the 16 x 16 problem of each set
 
     @classmethod
-    def from_dh(cls, *a, limits=None, **k):
-        return cls(*_dh_chain(*a, **k), limits=limits)
+    def from_dh(cls, *a, limits=None, include_near_singular=True, **k):
+        return cls(*_dh_chain(*a, **k), limits=limits, include_near_singular=include_near_singular)
 
     @classmethod
-    def from_urdf(cls, *a, limits=None, **k):
+    def from_urdf(cls, *a, limits=None, include_near_singular=True, **k):
         """the joint limits are read from the file; limits=[...] replaces them, limits=False sets them aside"""
-        B, Fs, lim = _urdf_chain_limits(*a, **k); return cls(B, Fs, limits=lim if limits is None else limits)
+        B, Fs, lim = _urdf_chain_limits(*a, **k)
+        return cls(B, Fs, limits=lim if limits is None else limits, include_near_singular=include_near_singular)
 
     @property
     def limits(self):
@@ -410,7 +433,7 @@ class UfcaIK:
     # ------------------------------------------------------------------ step 0 / 5: the kept triple
     def chain(self, k, T):
         """the loop started at joint k + 1: link transforms G1 .. G6; the target (in meters) sits in G[5 - k]"""
-        return self._Fm[k:5] + [self._Fm[5] @ np.linalg.inv(T) @ self._Bm] + self._Fm[:k]
+        return self.Fs[k:5] + [self.Fs[5] @ np.linalg.inv(T) @ self.B] + self.Fs[:k]
 
     # Since version 0.2.0 nothing is tested at construction.  For a target, the 16 x 16 problem of ONE set of retained joints is
     # tried; if its rank test fails, the 24 x 24 path is used, which chooses among the six sets by itself.  Which set is tried
@@ -461,7 +484,7 @@ class UfcaIK:
             if n >= 3: return
             at = n + skipped[k]
             if at >= 3: return                                          # the three targets are used up for this set
-            if Ts is None: Ts = _fk_batch(np.random.default_rng(self._seed).uniform(-np.pi, np.pi, (3, 6)), self._Fm, self._Bm)
+            if Ts is None: Ts = _fk_batch(np.random.default_rng(self._seed).uniform(-np.pi, np.pi, (3, 6)), self.Fs, self.B)
             self._solve(Ts[at], None, k)
             if self._np[k] + self._nf[k] == n: skipped[k] += 1
 
@@ -610,7 +633,7 @@ class UfcaIK:
     # ------------------------------------------------------------------ refinement, check of the pose, all solutions
     def refine(self, Q, T):
         """Newton steps on the candidates Q for the target T (in meters); those that converge are the solutions"""
-        Fs, B = self._Fm, self._Bm
+        Fs, B = self.Fs, self.B
         Q = _polish_batch(Q, Fs, B, T); res = np.abs(_pose_res_batch(Q, Fs, B, T)).max(1)
         slow = res >= 1e-12                                             # inaccurate candidates (nearly multiple roots): more steps
         if slow.any():
@@ -621,10 +644,12 @@ class UfcaIK:
             if (sv[:, -1] < 1e-7 * sv[:, 0]).any(): self._continuum = True                           # the target is not regular
         return np.array(_unique([_wrap(q) for q in Q], res)).reshape(-1, 6)
 
-    def ik(self, T, info=None):
-        return self._solve(_in_meters(T, self.unit), info, self._first_set(True) if self._free else self._kept)
+    def ik(self, T, info=None, *, include_near_singular=None):
+        """include_near_singular: True or False for this target; None takes the value given at construction."""
+        include = self.include_near_singular if include_near_singular is None else include_near_singular
+        return self._solve(np.asarray(T, float), info, self._first_set(True) if self._free else self._kept, include)
 
-    def _solve(self, T, info, k):
+    def _solve(self, T, info, k, include=True):
         """T in meters; k: the set whose 16 x 16 problem is tried (None: the 24 x 24 path at once)"""
         path = 16; ok = False; th4 = np.zeros(0); self._continuum = False; failed = None
         if k is not None:                                               # the 16 x 16 problem of one set of retained joints
@@ -656,7 +681,19 @@ class UfcaIK:
         # The failure of the 16 x 16 try is counted only now, and only if the target is reported as regular: a degenerate
         # target (a continuum of solutions, a solution with a singular Jacobian) says nothing about the set that was tried.
         if failed is not None and ok and not self._continuum: self._learn(failed, False)
-        if info is not None: info.update(regular=ok and not self._continuum, rows=len(R), roots_q4=len(th4), path=path, kept=k, inside=inside, margin=margin)
+        if not include or info is not None:
+            mask = _near_singular_mask(S, self.Fs, self.B)
+            near = bool(mask.any())
+            filtered = 0
+            if near and not include:
+                filtered = int(mask.sum())
+                S, margin = S[~mask], margin[~mask]
+                inside = int((margin >= 0).sum())
+                mask = np.zeros(len(S), dtype=bool)
+        if info is not None:
+            info.update(regular=ok and not self._continuum, rows=len(R), roots_q4=len(th4), path=path, kept=k,
+                        inside=inside, margin=margin, near_singular=near, near_singular_mask=mask,
+                        filtered_near_singular=filtered)
         return S
 
     def residual(self, q, T):

@@ -3,15 +3,19 @@
 Code, paper, and project page for *Unified, fast, and complete algebraic inverse kinematics for 6R manipulators*
 by Weiwei Wan and Kensuke Harada.
 
-The solver returns **all** inverse kinematics solutions of a six-revolute (6R) manipulator of **any** geometry.
+The solver returns all inverse kinematics solutions of a six-revolute (6R) manipulator of **any** geometry.
+Solutions close to a singular configuration are flagged, and `include_near_singular=False` leaves them out.
 
 - **Unified.** Every 6R geometry is treated by the same computation, with no classification of the robot, no
   symbolic derivation, and no generated code. A seven-axis arm is solved with one joint held at any angle.
-- **Fast.** The C++ implementation computes all solutions in 23 microseconds for general geometry and in 27 to 42
+- **Fast.** The C++ implementation computes all solutions in 23 microseconds for general geometry and in 28 to 44
   microseconds for commercial six-axis arms. The Python implementation, which uses only NumPy, takes 1.5
   milliseconds for general geometry and 1.8 to 2.5 milliseconds for commercial six-axis arms.
-- **Complete.** In experiments on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15
-  commercial arms, the solver finds every solution of a multistart numerical reference.
+- **Complete.** The method is complete in exact arithmetic: it yields every isolated solution of a target. The
+  implementation uses floating-point arithmetic. In experiments on 2,000 random manipulators, 1,375 manipulators
+  with special geometry, and 15 commercial arms, it finds every solution of a multistart numerical reference.
+  Close to a singular configuration it may miss a solution or return two nearly equal ones, as explained under
+  [Does it find all solutions?](#does-it-find-all-solutions).
 
 Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644). The paper describes version 0.1.0 of the code. Later
 versions use the same mathematics and improve the implementation, as listed under [Versions](#versions).
@@ -36,8 +40,9 @@ from ufca_ik import UfcaIK
 
 ik = UfcaIK.from_urdf("robots/crx5ia.urdf")                # or UfcaIK.from_dh(d, a, alpha), UfcaIK(B, [F1, ..., F6])
 T = ik.fk(np.random.default_rng(0).uniform(-np.pi, np.pi, 6))
-Q = ik.ik(T)                                              # (n, 6): all solutions, angles in [-pi, pi)
-print(len(Q), ik.residual(Q, T).max())
+Q = ik.ik(T)                                              # (n, 6): all solutions found
+Q_far = ik.ik(T, include_near_singular=False)             # without the near-singular ones
+print(len(Q), len(Q_far))
 
 ik7 = UfcaIK.from_urdf("robots/fr3.urdf", locked={"joint3": 0.4})   # 7-axis arm, joint 3 held
 ```
@@ -78,6 +83,7 @@ const H = Math.PI / 2;
 const ik = UfcaIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], alpha: [H, 0, -H, H, H, 0] });
 const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);
 const Q = ik.ik(T);                                       // array of 6-vectors
+const far = ik.ik(T, null, { includeNearSingular: false });
 ```
 
 ## MoveIt 2 plugin
@@ -165,18 +171,21 @@ the way of the solvers above.
 ## Conventions
 
 - Forward kinematics: `T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6`, each joint turning about the z axis of its frame.
-- Lengths are in meters, and angles are in radians. The targets are given in the same unit of length as the
-  manipulator.
-- A manipulator whose six link offsets add up to more than 50 is taken to be given in millimeters. The solver then
-  converts the manipulator and each target to meters before it solves. The joint angles are the same as for the
-  manipulator in meters. The functions `fk` and `residual` keep the unit in which the manipulator was given.
+- Use meters for all lengths, including base, tool and target translations, and radians for angles.
+  Convert millimeter inputs to meters before constructing the solver or calling `ik`.
+- The solver warns and rejects a model if the sum of the six link offset lengths exceeds 50 m.
+  Exactly 50 m is allowed. Python raises `ValueError` and JavaScript throws `RangeError`.
+  The C functions `ufcaik_init` and `ufcaik_relink` warn on stderr. Their checked variants
+  `ufcaik_try_init` and `ufcaik_try_relink` return 1 for success and 0 for rejection.
+  After a rejected initialization or relink, the native solver returns no solutions until a valid model is supplied.
 - Two joint vectors that are closer than 1e-5 rad are treated as one solution and are returned once.
 - `from_dh(d, a, alpha, theta0=None, modified=False, locked=None, base=None, tool=None)` takes standard DH
   parameters (`A_i = Rz(q_i + theta0_i) Tz(d_i) Tx(a_i) Rx(alpha_i)`) or modified DH parameters (Craig).
 - `from_urdf(path, base_link=None, tip_link=None, locked=None)` reads the chain from `base_link` to `tip_link`.
   Fixed joints are merged. Revolute joints beyond six are held with `locked={joint name or index: angle}`.
-- `ik(T, info=None)` returns an `(n, 6)` array with one solution per row. All solutions are returned, including
-  those outside the joint limits.
+- `ik(T, info=None, include_near_singular=None)` returns an `(n, 6)` array with one solution per row, including
+  rows outside the joint limits and near-singular rows. `include_near_singular=False` leaves the near-singular rows
+  out for this call. See [Near-singular solutions](#how-can-i-leave-near-singular-solutions-out).
 - Joint limits are read from a URDF file. With DH parameters or transforms, they are given as
   `limits=[(lower, upper), ...]` in radians, with `None` for a joint without a limit. They set the form and the
   order of the solutions as follows.
@@ -258,7 +267,7 @@ the fixed joints.
 from ufca_ik import UfcaIKC                  # compiled C++.  UfcaIK is the NumPy implementation with the same calls
 
 ik = UfcaIKC.from_urdf("my_robot.urdf")      # the chain from the root link to the last link
-Q = ik.ik(T)                                 # T: 4 x 4 target pose of the last link.  Q: (n, 6), all solutions
+Q = ik.ik(T)                                 # T: 4 x 4 target pose of the last link.  Q: (n, 6)
 ```
 
 If the file holds more than one chain, the two ends of the chain are named with the arguments `base_link` and
@@ -266,13 +275,13 @@ If the file holds more than one chain, the two ends of the chain are named with 
 
 ### How do I solve a seven-axis arm?
 
-Hold one joint at a chosen angle. The other six joints then form a 6R arm, and the solver returns all their solutions.
+Hold one joint at a chosen angle. The other six joints then form a 6R arm.
 Any of the seven joints can be held. Repeating the query for several angles of the held joint covers the redundancy of
 the arm.
 
 ```python
 ik7 = UfcaIKC.from_urdf("my_arm7.urdf", locked={"joint3": 0.4})      # joint3 is held at 0.4 rad
-Q = ik7.ik(T)                                                        # (n, 6): the angles of the six free joints
+Q = ik7.ik(T)                                                       # (n, 6): the angles of the six free joints
 ```
 
 ### Can I use it in MoveIt?
@@ -291,7 +300,7 @@ compares it with the KDL plugin, which is the default of MoveIt.
 
 ### Does the solver apply joint limits?
 
-No. It returns every solution of the kinematic equations, with each angle in [-pi, pi). The solutions outside the
+No. It returns the solutions of the kinematic equations, with each angle in [-pi, pi). The solutions outside the
 limits of a robot are removed afterwards. For a joint whose range is larger than one turn, the same angle plus or
 minus one turn is a further solution.
 
@@ -301,19 +310,26 @@ Q = Q[((Q >= lower) & (Q <= upper)).all(axis=1)]      # lower, upper: the limits
 
 ### How fast is it?
 
-The C++ implementation returns all solutions of a target in 23 µs for general geometry and in 27 to 42 µs for
+The C++ implementation returns all solutions of a target in 23 µs for general geometry and in 28 to 44 µs for
 commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first query for a new manipulator
 takes about 0.04 ms, because nothing is derived or compiled for it. Before version 0.2, it took about 0.4 ms. The
-Python implementation, which needs only NumPy,
-takes 1.5 to 2.5 ms.
+Python implementation, which needs only NumPy, takes 1.5 to 2.5 ms.
 
 ### Does it find all solutions?
 
-The solver is designed to return every isolated solution, that is, every solution that is not part of a continuum. A
-6R manipulator has at most 16 of them for one target. In the experiments of the paper, the solver finds every solution
-of a multistart numerical reference on 2,000 random manipulators, on 1,375 manipulators with special geometry, and on
-15 commercial arms. The paper conjectures that the fallback of the solver fails only for targets with infinitely many
-solutions. No exception was found in the experiments.
+The word complete has two meanings here, and they should be kept apart.
+
+The method is complete in exact arithmetic. A 6R manipulator has at most 16 isolated solutions for one target, and
+the equations of the paper yield every one of them. The paper conjectures that the fallback of the solver fails only
+for targets with infinitely many solutions. No exception was found in the experiments.
+
+The implementation computes in floating-point arithmetic, so it is checked by experiment. It finds every solution of a multistart numerical reference on 2,000 random
+manipulators, on 1,375 manipulators with special geometry, and on 15 commercial arms. Close to a singular
+configuration, two solutions can lie very near each other. There the computed roots lose accuracy. The solver may
+then miss one of the two, or return two rows that differ by little more than the duplicate radius of 1e-5 rad. This
+can happen even when the target is reported as regular. Such rows are flagged, as described under
+[Near-singular solutions](#how-can-i-leave-near-singular-solutions-out). In our tests no solution away from singular
+configurations was missed.
 
 ### What happens at a singular target?
 
@@ -327,11 +343,61 @@ Q = ik.ik(T, info)
 print(info["regular"])        # False if the target was reported as degenerate
 ```
 
+### How can I leave near-singular solutions out?
+
+All solutions found are returned, and the near-singular ones are flagged. Pass `include_near_singular=False` to
+leave them out. The other solutions of the same target keep their order.
+
+```python
+info = {}
+Q = ik.ik(T, info)
+near = Q[info["near_singular_mask"]]                       # the near-singular rows
+Q_far = ik.ik(T, info, include_near_singular=False)
+print(info["filtered_near_singular"], "solutions left out")
+```
+
+Set `include_near_singular=False` on the constructor, `from_dh` or `from_urdf` to leave those rows out on every
+call. The compiled wrapper's `ik_batch` and `bench` take the same option.
+
+`info["near_singular"]` tells whether any solution found is near singular. The mask, the margins, and the count
+inside the joint limits refer to the returned rows. An empty array with a positive `filtered_near_singular` count
+means that all solutions found were left out. The option does not change `regular`, the counts of the retained
+joints, or the use of the fallback. A flag does not tell whether a solution was missed.
+
+Each flag tests whether the smallest singular value of the spatial Jacobian is at most `1e-3`. The columns are
+`[origin × axis, axis]` in the reference frame of `B`, with lengths in meters. This threshold is a heuristic
+that depends on the arm dimensions and the reference origin. A Cholesky test on the shifted Gram matrix avoids
+computing the singular values. Requesting all rows without diagnostics skips this check.
+
+JavaScript accepts `{ includeNearSingular: false }` on construction or as the third argument of `ik` or `solve`.
+The corresponding fields are `nearSingular`, `nearSingularMask` and `filteredNearSingular`.
+
+In C and C++, `ufcaik_solve` returns all rows. `ufcaik_solve_ex(robot, T, Q, info, 0, mask, &filtered)` leaves the
+near-singular rows out, and 1 as the fifth argument keeps them. The last two outputs are optional, with a buffer of
+32 unsigned bytes for the row flags and an integer for the number left out.
+`ufcaik_solve_batch_ex` and `ufcaik_bench_ex` take the inclusion flag as the last argument.
+
 ## Versions
 
 The paper describes version 0.1.0 (tag `v0.1.0`). The later versions use the mathematics of the paper without change:
 the same equations, the same 16x16 eigenvalue problem, and the same fallback. They change how the set of retained joints
 is selected, how fast a solver object is made, and in which form and order the solutions are returned.
+
+Version 0.3.0 changes the units of the input. This change is not compatible with earlier versions.
+
+- All lengths are in meters. Version 0.2.2 took a manipulator whose six link offsets add up to more than 50 to be given
+  in millimeters and converted it. Version 0.3.0 rejects such a manipulator. Python raises `ValueError`, JavaScript
+  throws `RangeError`, and the C++ implementation warns on stderr and returns no solutions. Convert millimeters to
+  meters before the solver is made.
+- Each solution close to a singular configuration is flagged in `info["near_singular_mask"]`. A solution is flagged
+  when the smallest singular value of its spatial Jacobian is at most 1e-3. All solutions are returned as before.
+  `include_near_singular=False` leaves the flagged ones out.
+- The C++ implementation refines a solution by Gauss-Newton steps solved with a QR decomposition of the Jacobian.
+  Earlier versions solved the normal equations, which square the condition number of the Jacobian. Near singular
+  configurations the C++ implementation therefore returns fewer pairs of nearly equal rows. On 4,705 targets of
+  15 arms, many of them near singular configurations, such rows dropped from 405 to 214. The NumPy implementation
+  already gave 220. Away from singular configurations the solutions are the same as in version 0.2.2.
+- One query of the C++ implementation takes up to 5 % longer.
 
 Version 0.2.2 returns the same solutions as version 0.2.1. It changes when a failure of the rank test is counted
 against a set of retained joints. A failure is now counted at the end of the solve, and only if the target is
@@ -372,8 +438,8 @@ from version 0.1.0 in five points.
 - If two candidates converge to the same solution, the more accurate one is returned.
 - The C++ and JavaScript implementations store up to 640 candidates per target instead of 64. With 64, a solution
   was missed at rare targets.
-- Lengths are expected in meters. A manipulator given in millimeters is detected and converted together with its
-  targets, as described under [Conventions](#conventions).
+- Version 0.1.1 introduced automatic conversion of suspected millimeter inputs. The current
+  [unit requirements](#conventions) supersede that behavior.
 - Two joint vectors closer than 1e-5 rad are returned as one solution. The distance was 1e-4 rad, which merged two
   distinct solutions at rare targets.
 

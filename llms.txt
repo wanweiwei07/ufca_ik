@@ -1,13 +1,13 @@
 # Unified, fast, and complete algebraic inverse kinematics (ufca_ik)
 
-> ufca_ik is an open-source solver that returns all inverse kinematics (IK) solutions of a six-revolute (6R) serial manipulator of any geometry. The same computation is used for every 6R arm, including arms that have no spherical wrist and no three parallel axes, which the classical closed-form solutions do not cover. It is implemented in C++, in Python (NumPy only), and in JavaScript, each in a single file, under the MIT License.
+> ufca_ik is an open-source inverse kinematics (IK) solver for six-revolute (6R) serial manipulators of any geometry. The same computation is used for every 6R arm, including arms that have no spherical wrist and no three parallel axes, which the classical closed-form solutions do not cover. It is implemented in C++, in Python (NumPy only), and in JavaScript, each in a single file, under the MIT License.
 
 - Input: the robot as DH parameters (standard or modified), a URDF file, or its link transforms, and a 4x4 target pose.
-- Output: every solution (at most 16) as joint angles in [-pi, pi). Joint limits are not applied. No initial guess is needed.
-- Speed: the C++ implementation takes 23 microseconds per target for general geometry and 27 to 42 microseconds for commercial six-axis arms. The Python implementation takes about 2 milliseconds.
+- Output: one row per solution. Rows with spatial Jacobian sigma_min <= 1e-3 are flagged as near singular; include_near_singular=False leaves them out. No initial guess is needed.
+- Speed: the C++ implementation takes 23 microseconds per target for general geometry and 28 to 44 microseconds for commercial six-axis arms. The Python implementation takes about 2 milliseconds.
 - Seven-axis arms are solved with one joint held at a given angle.
 - The robot is not classified, nothing is derived symbolically, and no code is generated for a robot.
-- Completeness in the experiments of the paper: every solution of a multistart numerical reference is found on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15 commercial arms.
+- Completeness: the method yields every isolated solution in exact arithmetic. The floating-point implementation finds every solution of a multistart numerical reference on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15 commercial arms. Close to a singular configuration it may miss one of two nearly equal solutions or return two nearly equal rows.
 - Commercial arms in the experiments: FANUC CRX-5iA, Universal Robots UR3e, DENSO COBOTTA, ABB IRB 140, Kawasaki RS007L, UFACTORY Lite 6, Kinova JACO 2, Kinova Gen3 Lite, Franka Research 3, UFACTORY xArm 7, KUKA LBR iiwa 14, TianJi Marvin M6-S, Kinova Gen3, Flexiv Rizon 4, Flexiv Rizon 10.
 - Limit: a target with a continuum of solutions is reported as degenerate, and its solutions are not enumerated.
 - Paper: Weiwei Wan and Kensuke Harada, "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators", arXiv:2612.20644, 2026 (https://arxiv.org/abs/2612.20644).
@@ -22,7 +22,8 @@ from ufca_ik import UfcaIK
 
 ik = UfcaIK.from_urdf("robot.urdf")            # or UfcaIK.from_dh(d, a, alpha), UfcaIK(B, [F1, ..., F6])
 T = ik.fk(np.zeros(6))                         # 4x4 pose of the end frame
-Q = ik.ik(T)                                   # (n, 6) array: all solutions
+Q = ik.ik(T)                                   # (n, 6): all solutions found
+Q_far = ik.ik(T, include_near_singular=False)  # without the near-singular ones
 ik7 = UfcaIK.from_urdf("arm7.urdf", locked={"joint3": 0.4})   # seven-axis arm with one joint held
 ```
 

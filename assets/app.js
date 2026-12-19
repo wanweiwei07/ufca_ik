@@ -1,4 +1,4 @@
-// All IK solutions of a target, one view per solution, all views share one camera.
+// One view per displayed IK solution. All views share one camera.
 // One WebGL canvas covers the grid; each cell is drawn with a scissor viewport.
 // A classic script, not a module: the page also has to work when it is opened from a file or served
 // in a sandbox with an opaque origin, where local module scripts and fetch() are refused.
@@ -12,6 +12,7 @@ const { UfcaIK, Feasible } = window;
 
 const $ = id => document.getElementById(id);
 const stage = $('stage'), grid = $('grid'), canvas = $('gl'), info = $('info'), loading = $('loading');
+const includeNear = $('includeNearSingular');
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -301,47 +302,58 @@ function fullQ(s) {
   return v;
 }
 
-function timeQuery(ik, T) {
+function timeQuery(ik, T, options) {
   // microseconds per query.  The clock of a browser is too coarse for one query, so the query is repeated
   // for about 20 ms (the first runs also let the browser optimize the code) and the mean is taken.
   const Tm = Float64Array.from(T.flat()), Q = new Float64Array(192);
-  for (let i = 0; i < 20; i++) ik.solve(Tm, Q);
+  for (let i = 0; i < 20; i++) ik.solve(Tm, Q, options);
   let reps = 0;
   const t0 = performance.now();
-  do { for (let i = 0; i < 20; i++) ik.solve(Tm, Q); reps += 20; } while (performance.now() - t0 < 20);
+  do { for (let i = 0; i < 20; i++) ik.solve(Tm, Q, options); reps += 20; } while (performance.now() - t0 < 20);
   return (performance.now() - t0) / reps * 1000;
 }
 
 function solveAndShow(T, hist) {
   const { ik } = cur.solver;
-  const stat = {};
-  const S = ik.ik(T, stat);
-  const us = timeQuery(ik, T);
-  const res = S.length ? Math.max(...ik.residual(S, T)) : 0;
-  // every solution of the equations is shown; the feasible ones (within the joint limits, no self-collision) first
-  const rows = S.map(s => { const q = fullQ(s), f = Feasible.check(cur.model, q); return { q, bad: [f.limit && 'Joint limit', f.collision && 'Self-collision'].filter(Boolean) }; });
+  const stat = {}, options = { includeNearSingular: includeNear.checked };
+  const S = ik.ik(T, stat, options);
+  const us = timeQuery(ik, T, options);
+  const hidden = stat.filteredNearSingular;
+  const rows = S.map((s, i) => {
+    const q = fullQ(s), f = Feasible.check(cur.model, q);
+    return { q, near: stat.nearSingularMask[i], bad: [f.limit && 'Joint limit', f.collision && 'Self-collision'].filter(Boolean) };
+  });
   rows.sort((a, b) => (a.bad.length > 0) - (b.bad.length > 0));
   const sols = rows.map(r => r.q), n = sols.length, ok = rows.filter(r => !r.bad.length).length;
-  cur.target = { sols };
+  cur.target = { T, hist, sols };
   grid.innerHTML = '';
   rows.forEach((r, i) => {
     const d = document.createElement('div');
     d.className = 'cell' + (r.bad.length ? ' infeasible' : '');
-    d.innerHTML = `<span>Solution ${i + 1}</span>` + (r.bad.length ? `<em>${r.bad.join(', ').replace(', S', ', s')}</em>` : '');
+    d.innerHTML = `<span>Solution ${i + 1}${r.near ? ' · Near&nbsp;singular' : ''}</span>` + (r.bad.length ? `<em>${r.bad.join(', ').replace(', S', ', s')}</em>` : '');
     grid.appendChild(d);
   });
   grid.style.gridTemplateColumns = columns(n);
+  if (!n && hidden) {
+    grid.innerHTML = '<div class="selfmotion">All solutions are near singular. Select <b>Include near-singular solutions</b> to view them.</div>';
+  }
   const total = Object.values(hist).reduce((a, b) => a + b, 0);
-  info.innerHTML = `<b>${n} solutions, ${ok} feasible</b>, solved in your browser in <b>${us < 1000 ? us.toFixed(0) + ' µs' : (us / 1000).toFixed(1) + ' ms'}</b>, ` +
-    `largest pose residual ${fmtRes(res)}. ` +
+  info.innerHTML = `<b>${n} solution${n === 1 ? '' : 's'} shown, ${ok} feasible</b>. ` +
+    (hidden ? `${hidden} near-singular solution${hidden === 1 ? '' : 's'} hidden. ` : '') +
+    `Solved in your browser in <b>${us < 1000 ? us.toFixed(0) + ' µs' : (us / 1000).toFixed(1) + ' ms'}</b>. ` +
+    (n ? `Largest pose residual ${fmtRes(Math.max(...ik.residual(S, T)))}. ` : '') +
     (stat.regular ? '' : 'The solver reports this target as degenerate (a multiple solution or a continuum of solutions). ') +
-    `<span class="muted">Over ${total} random targets: ${histText(hist)}.</span>`;
+    `<span class="muted">Solution counts before filtering (${total} random targets) · ${histText(hist)}.</span>`;
   frame.matrix.set(...T.flat());
   frameAxes.scale.setScalar(0.13 * cur.size);
   frame.visible = true;
   if (n) fitCamera(cur, sols);
   draw();
 }
+
+includeNear.addEventListener('change', () => {
+  if (cur?.target) solveAndShow(cur.target.T, cur.target.hist);
+});
 
 function randomTarget() {
   // forward kinematics of a random feasible joint vector: uniform within the joint limits, drawn again while
@@ -361,7 +373,8 @@ function randomTarget() {
 function showGroup(g) {
   cur.group = g;
   cur.solver = cur.solvers.get(g) ?? cur.solvers.set(g, solverFor(cur.meta, g)).get(g);
-  if (!cur.solver.ik.triples.length) {
+  includeNear.disabled = !cur.solver.ik.triples.length;
+  if (includeNear.disabled) {
     grid.innerHTML = `<div class="selfmotion">With ${g.name.replace(' held', '')} held, the shoulder and the wrist are two fixed points,
       and the arm can rotate about the line through them. Every target then has a continuum of solutions.
       No set of retained joints passes the rank test, and the solver reports the targets as degenerate.</div>`;
@@ -374,7 +387,7 @@ function showGroup(g) {
   }
   const labels = { down: 'Tool pointing down', most: 'Most solutions' };
   const hist = g.targets[0].hist;
-  chips($('targets'), [...g.targets.map(t => ({ label: `${labels[t.tag]} (${t.n})` })), { label: 'New random target ↻' }],
+  chips($('targets'), [...g.targets.map(t => ({ label: labels[t.tag] })), { label: 'New random target ↻' }],
     i => solveAndShow(i < g.targets.length ? g.targets[i].T : randomTarget(), hist), 0);
   solveAndShow(g.targets[0].T, hist);
 }

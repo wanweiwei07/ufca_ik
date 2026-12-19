@@ -86,7 +86,8 @@ def run_ufca_ik(robots, targets, cpp=False):
     for t in targets:
         r = robots[t["robot"]]
         if t["robot"] not in solvers:
-            solvers[t["robot"]] = cls.from_dh(r["d"], r["a"], r["alpha"])
+            # The benchmark compares every isolated branch, including near-singular ones.
+            solvers[t["robot"]] = cls.from_dh(r["d"], r["a"], r["alpha"], include_near_singular=True)
         T = np.array(t["T"], float)
         t0 = time.perf_counter(); Q = solvers[t["robot"]].ik(T); times.append(time.perf_counter() - t0)
         results[t["id"]] = np.asarray(Q, float).reshape(-1, 6).tolist()
@@ -104,7 +105,8 @@ def main(argv):
     if len(args) > 1:
         results = json.load(open(args[1])); times = None; who = args[1]
     else:
-        results, times = run_ufca_ik(robots, targets, "--cpp" in argv); who = "ufca_ik (%s)" % ("C++ core" if "--cpp" in argv else "NumPy")
+        results, times = run_ufca_ik(robots, targets, "--cpp" in argv)
+        who = "ufca_ik (%s, include_near_singular=True)" % ("C++ core" if "--cpp" in argv else "NumPy")
     s = score(robots, targets, results)
     print("%s on %s" % (who, os.path.basename(args[0])))
     print("   nondegenerate targets        %d" % s["targets"])

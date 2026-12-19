@@ -5,11 +5,11 @@
 //
 //   const ik = UfcaIK.fromDH({ d, a, alpha });         // or UfcaIK.fromURDF(text), new UfcaIK(B, Fs)
 //   const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);   // 4x4 as nested arrays
-//   const Q = ik.ik(T);                                   // all solutions, angles in [-pi, pi)
+//   const Q = ik.ik(T);                                   // all solutions found, near-singular ones included
+//   const far = ik.ik(T, null, { includeNearSingular: false });
 //
-// Lengths are in meters and angles in radians.  An arm whose six link offsets add up to more than 50 is taken to be
-// given in millimeters: the arm and every target are then converted to meters inside (fk and residual keep the
-// unit of the arm).  Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are one
+// Lengths must be in meters and angles in radians. A sum of the six link offset lengths above 50 m is rejected.
+// Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are one
 // solution and are returned once.
 //
 // Outline
@@ -40,8 +40,11 @@
 //      two angles inside its range for one posture, 2 pi apart: the one nearer to the middle of the range is given.
 //      info.regular is false when no problem is regular, when an angle is not determined at a root, or when the
 //      Jacobian is singular at a returned solution (a multiple solution or a point of a continuum).
+//      Near-singular rows are kept by default. Set includeNearSingular to false to remove them after sorting.
+//      info.nearSingular describes the unfiltered set, info.filteredNearSingular counts the removed rows,
+//      and info.nearSingularMask flags each returned row. Filtering leaves regular and the learned counts unchanged.
 //
-// All working storage is allocated once at module level; solve() allocates nothing.
+// Working storage is reused. The low-level solve() allocates nothing.
 
 const PI = Math.PI, TAU = 2 * PI;
 const MAXR = 28;                                   // rows of the merged system (12 in general, more when a right-hand side loses rank)
@@ -384,8 +387,8 @@ function makeChain(rb, k, T, c) {
   c.k = k;
   for (let i = 0; i < 6; i++) {
     let j = k + i;
-    if (j === 5) { invRigid(T, _c1); mul44(rb._Fm[5], _c1, _c2); mul44(_c2, rb._Bm, c.gt); invRigid(c.gt, c.gti); c.G[i] = c.gt; c.Gi[i] = c.gti; }
-    else { if (j > 5) j -= 6; c.G[i] = rb._Fm[j]; c.Gi[i] = rb.Fi[j]; }
+    if (j === 5) { invRigid(T, _c1); mul44(rb.Fs[5], _c1, _c2); mul44(_c2, rb.B, c.gt); invRigid(c.gt, c.gti); c.G[i] = c.gt; c.Gi[i] = c.gti; }
+    else { if (j > 5) j -= 6; c.G[i] = rb.Fs[j]; c.Gi[i] = rb.Fi[j]; }
   }
 }
 
@@ -733,7 +736,7 @@ function complete(c, W, t3, t4, t5, Q, cnt) {
 // residual.  st.jcond: condition number of J^T J at the last step.
 const _pM = f64(16), _pT = f64(16), _wax = f64(18), _org = f64(18), _pr = f64(12), _pJ = f64(72), _pN = f64(36), _pX = f64(42);
 function polish(rb, T, q) {
-  const M = _pM, tmp = _pT, wax = _wax, org = _org, r = _pr, J = _pJ, N = _pN, X = _pX, B = rb._Bm, Fs = rb._Fm;
+  const M = _pM, tmp = _pT, wax = _wax, org = _org, r = _pr, J = _pJ, N = _pN, X = _pX, B = rb.B, Fs = rb.Fs;
   let res = 1e300;
   for (let it = 0; it < 31; it++) {                                   // 7 steps; more only while the pose is not yet met
     for (let i = 0; i < 16; i++) M[i] = B[i];
@@ -779,9 +782,8 @@ function polish(rb, T, q) {
 
 // ---------------------------------------------------------------- all solutions for one target
 const _th4 = f64(24), _t3 = f64(MAXSOL + 1), _t5 = f64(MAXSOL + 1), _cand = f64(MAXC * 6), _q = f64(6);
-const _Tm = f64(16), _rs = f64(MAXOUT);                               // the target in meters; pose residual of each solution kept
-const last = { regular: false, rows: 0, rootsQ4: 0, candidates: 0, path: 16, kept: 0, inside: 0 };
-const _fb = new Int32Array(6), _mg = f64(MAXOUT);
+const _rs = f64(MAXOUT);                                               // pose residual of each solution kept
+const _fb = new Int32Array(6), _settleMargins = f64(MAXOUT);
 // A set of retained joints qualifies unless its 16 x 16 problem has failed twice or more and in more than one eighth of its
 // counted tries.  A set that was never tried qualifies.
 function qualifies(rb, k) { const f = rb.nf[k], n = f + rb.np[k]; return !(f >= 2 && f * 8 > n); }
@@ -811,13 +813,11 @@ function qualifiesAfterFailure(rb, k) {
   return !(b >= 2 && b * 8 > a + b);
 }
 function roundEven(x) { const r = Math.round(x); return Math.abs(x - Math.trunc(x)) === 0.5 && r % 2 !== 0 ? r - 1 : r; }   // as nearbyint
-// force16: -2 = the set is chosen from the counts; otherwise this set is tried (-1: none).  meters: the target is in meters
-// already.  A failure of the 16 x 16 try is counted only if the solve ends with the target reported as regular (since version
+// force16: -2 = the set is chosen from the counts; otherwise this set is tried (-1: none).
+// A failure of the 16 x 16 try is counted only if the solve ends with the target reported as regular (since version
 // 0.2.2): a degenerate target, one with a continuum of solutions for example, says nothing about the set that was tried.
-function solve(rb, Tgiven, Qout, force16 = -2, meters = false) {      // Tgiven: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
+function solve(rb, T, Qout, force16 = -2) {                           // T: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
   const th4 = _th4, t3 = _t3, t5 = _t5, cand = _cand, q = _q, rs = _rs, fb = _fb;
-  const T = _Tm; T.set(Tgiven);
-  if (!meters) { T[3] *= rb.unit; T[7] *= rb.unit; T[11] *= rb.unit; }   // the target in meters
   let regular = false, n4 = 0, kk = 0, failed16 = -1;
   wk.path = 16; wk.n = 0;
   const k16 = force16 >= -1 ? force16 : firstSet(rb, true);
@@ -866,7 +866,7 @@ function solve(rb, Tgiven, Qout, force16 = -2, meters = false) {      // Tgiven:
       if (res < rs[same]) { for (let j = 0; j < 6; j++) Qout[same * 6 + j] = q[j]; rs[same] = res; }
     } else if (ns < MAXOUT) { for (let j = 0; j < 6; j++) Qout[ns * 6 + j] = q[j]; rs[ns] = res; ns++; }
   }
-  const mg = _mg, lo = rb.lo, hi = rb.hi;                             // margin of each solution to the joint limits
+  const mg = force16 === -2 ? rb._margins : _settleMargins, lo = rb.lo, hi = rb.hi;
   let inside = ns;
   for (let i = 0; i < ns; i++) mg[i] = Infinity;
   if (rb.nlim) {
@@ -896,9 +896,12 @@ function solve(rb, Tgiven, Qout, force16 = -2, meters = false) {      // Tgiven:
     for (let c = 0; c < 6; c++) Qout[j * 6 + c] = q[c];
     mg[j] = m;
   }
-  last.inside = inside;
   if (failed16 >= 0 && regular && !st.cont) learn(rb, failed16, false);
-  last.regular = regular && !st.cont; last.rows = wk.n; last.rootsQ4 = n4; last.candidates = nc; last.path = wk.path; last.kept = kk;
+  if (force16 === -2) {                                               // settle() leaves the caller's last result intact
+    const last = rb._last;
+    last.inside = inside;
+    last.regular = regular && !st.cont; last.rows = wk.n; last.rootsQ4 = n4; last.candidates = nc; last.path = wk.path; last.kept = kk;
+  }
   return ns;
 }
 
@@ -928,7 +931,6 @@ function frameOnAxis(o, h) {                                          // a frame
   return G;
 }
 function toM4(T) { return T.length === 16 ? Float64Array.from(T) : Float64Array.from(T.flat()); }
-function inMeters(M, unit) { const C = Float64Array.from(M); C[3] *= unit; C[7] *= unit; C[11] *= unit; return C; }
 function toNested(M) { return [0, 1, 2, 3].map(i => Array.from(M.subarray(4 * i, 4 * i + 4))); }
 
 function chainToBF(elems, locked) {
@@ -990,8 +992,65 @@ function parseURDF(text, baseLink, tipLink) {
   return elems;
 }
 
+// True if the smallest singular value of the spatial Jacobian is at most 1e-3.  Each row of Jt is the twist [o x w, w] of one
+// joint in the frame of B, o in meters; J^T J - 1e-6 I has a Cholesky factor exactly when the smallest singular value is above 1e-3.
+const _twists = f64(36), _chol = f64(36), _frame = f64(16), _link = f64(16);
+function nearSingular(rb, q, offset) {
+  const Jt = _twists, L = _chol, M = _frame;
+  M.set(rb.B);
+  for (let i = 0; i < 6; i++) {
+    const x = M[3], y = M[7], z = M[11], wx = M[2], wy = M[6], wz = M[10], a = 6 * i;
+    Jt[a] = y * wz - z * wy;
+    Jt[a + 1] = z * wx - x * wz;
+    Jt[a + 2] = x * wy - y * wx;
+    Jt[a + 3] = wx; Jt[a + 4] = wy; Jt[a + 5] = wz;
+    for (let j = 0; j <= i; j++) {
+      const b = 6 * j;
+      let s = 0;
+      for (let k = 0; k < 6; k++) s += Jt[a + k] * Jt[b + k];
+      if (i === j) s -= 1e-6;
+      for (let k = 0; k < j; k++) s -= L[a + k] * L[b + k];
+      if (i === j) {
+        if (!(s > 0)) return true;
+        L[a + j] = Math.sqrt(s);
+      } else L[a + j] = s / L[b + j];
+    }
+    if (i < 5) {
+      rzLeft(Math.cos(q[offset + i]), Math.sin(q[offset + i]), rb.Fs[i], _link);
+      mul44(M, _link, M);
+    }
+  }
+  return false;
+}
+
+// Near-singular rows are flagged, and removed when asked, after the solve, the counting and the ordering, so that the solutions
+// and the counts do not depend on the option.  Without info and with all rows kept, the test is not made.
+function solveForOutput(rb, T, options) {
+  const include = options?.includeNearSingular ?? rb.includeNearSingular;
+  const Q = rb._solutions, mg = rb._margins, n = solve(rb, T, Q);
+  let kept = n;
+  if (!include) {
+    kept = 0;
+    for (let i = 0; i < n; i++) {
+      if (nearSingular(rb, Q, 6 * i)) {
+        if (mg[i] >= 0) rb._last.inside--;
+        continue;
+      }
+      if (kept !== i) {
+        for (let j = 0; j < 6; j++) Q[6 * kept + j] = Q[6 * i + j];
+        mg[kept] = mg[i];
+      }
+      kept++;
+    }
+  }
+  rb._last.filteredNearSingular = n - kept;
+  rb._lastInclusive = include;
+  rb._lastCount = kept;
+  return kept;
+}
+
 // ---------------------------------------------------------------- the solver
-const I4 = eye4(), _Qout = f64(MAXOUT * 6);
+const I4 = eye4(), _settleQ = f64(MAXOUT * 6);
 
 export class UfcaIK {
   // All IK solutions of a 6R chain  FK(q) = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6.
@@ -1001,18 +1060,26 @@ export class UfcaIK {
   // from the passes and failures counted during the solves (this.np, this.nf); settle() makes the first counts.
   // tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged).
   // limits: null (or false), or six entries [lower, upper] in radians or null; they set the form and the order of the solutions.
-  constructor(B, Fs, { tol = 1e-12, jointNames = null, limits = null } = {}) {
+  constructor(B, Fs, { tol = 1e-12, jointNames = null, limits = null, includeNearSingular = true } = {}) {
     this.B = toM4(B);
     this.Fs = Fs.map(toM4);
     if (this.Fs.length !== 6) throw new Error('UfcaIK needs F1..F6');
     let size = 0;                                                     // sum of the lengths of the six link offsets
     for (const F of this.Fs) size += Math.hypot(F[3], F[7], F[11]);
-    this.unit = size > 50 ? 1e-3 : 1;                                 // no arm is 50 m long: the lengths are in millimeters
-    this._Bm = inMeters(this.B, this.unit);                           // the chain in meters
-    this._Fm = this.Fs.map(F => inMeters(F, this.unit));
-    this.Fi = this._Fm.map(inv4);
+    if (size > 50) {
+      const message = 'UFCA-IK requires lengths in meters. The six link offsets total more than 50 m. Check the model and target units.';
+      console.warn(message);
+      throw new RangeError(message);
+    }
+    this.Fi = this.Fs.map(inv4);
     this.tol = tol;
     this.jointNames = jointNames;
+    this.includeNearSingular = includeNearSingular;
+    this._solutions = f64(MAXOUT * 6);
+    this._margins = f64(MAXOUT);
+    this._lastCount = 0;
+    this._lastInclusive = false;
+    this._last = { regular: false, rows: 0, rootsQ4: 0, candidates: 0, path: 16, kept: 0, inside: 0, filteredNearSingular: 0 };
     this.Lk = [];                                                     // [arrangement A, arrangement B] for each set of retained joints
     for (let k = 0; k < 6; k++) {
       makeChain(this, k, I4, ch);
@@ -1052,12 +1119,12 @@ export class UfcaIK {
       if (!Ts) {
         Ts = [];
         for (let t = 0; t < 3; t++) {
-          const M = Float64Array.from(this._Bm), tmp = f64(16);
-          for (let j = 0; j < 6; j++) { const a = SELQ[6 * t + j]; rzLeft(Math.cos(a), Math.sin(a), this._Fm[j], tmp); mul44(M, tmp, M); }
+          const M = Float64Array.from(this.B), tmp = f64(16);
+          for (let j = 0; j < 6; j++) { const a = SELQ[6 * t + j]; rzLeft(Math.cos(a), Math.sin(a), this.Fs[j], tmp); mul44(M, tmp, M); }
           Ts.push(M);
         }
       }
-      solve(this, Ts[at], _Qout, k, true);                              // tries set k and counts as any solve does
+      solve(this, Ts[at], _settleQ, k);                                 // tries set k and counts as any solve does
       if (this.np[k] + this.nf[k] === n) skipped[k]++;
     }
   }
@@ -1072,7 +1139,7 @@ export class UfcaIK {
     return k >= 0 ? [k] : [];
   }
 
-  static fromDH({ d, a, alpha, theta0 = null, modified = false, locked = null, base = null, tool = null }, opts = {}) {
+  static fromDH({ d, a, alpha, theta0 = null, modified = false, locked = null, base = null, tool = null, includeNearSingular = true }, opts = {}) {
     // standard: A_i = Rz(q_i + theta0_i) Tz(d_i) Tx(a_i) Rx(alpha_i)
     // modified (Craig): A_i = Rx(alpha_i) Tx(a_i) Rz(q_i + theta0_i) Tz(d_i)
     theta0 = theta0 ?? d.map(() => 0);
@@ -1084,12 +1151,12 @@ export class UfcaIK {
         { type: 'fixed', tf: mul4s(rz(theta0[i]), translation(0, 0, d[i]), translation(a[i]), rotation([1, 0, 0], alpha[i])) });
     }
     if (tool) elems.push({ type: 'fixed', tf: toM4(tool) });
-    return UfcaIK.fromElements(elems, locked, opts);
+    return UfcaIK.fromElements(elems, locked, { includeNearSingular, ...opts });
   }
 
-  static fromURDF(text, { baseLink = null, tipLink = null, locked = null } = {}, opts = {}) {
+  static fromURDF(text, { baseLink = null, tipLink = null, locked = null, includeNearSingular = true } = {}, opts = {}) {
     // text of a URDF file; the chain from baseLink to tipLink (default: the root and the single leaf)
-    return UfcaIK.fromElements(parseURDF(text, baseLink, tipLink), locked, opts);
+    return UfcaIK.fromElements(parseURDF(text, baseLink, tipLink), locked, { includeNearSingular, ...opts });
   }
 
   static fromElements(elems, locked = null, opts = {}) {
@@ -1106,23 +1173,29 @@ export class UfcaIK {
     return toNested(M);
   }
 
-  ik(T, info = null) {
-    // all solutions for the tip pose T (4x4), as an array of 6-vectors with angles in [-pi, pi).
-    // info (optional object) receives: regular, rows, rootsQ4, candidates, path (16 or 24), kept, inside (solutions
-    // inside the joint limits: they come first), margin (of each solution to the joint limits, negative outside them).
-    const n = solve(this, toM4(T), _Qout), out = new Array(n);
-    for (let i = 0; i < n; i++) out[i] = Array.from(_Qout.subarray(6 * i, 6 * i + 6));
-    if (info) { Object.assign(info, last); info.margin = Array.from(_mg.subarray(0, n)); }      // of each solution, in the order of the rows
+  ik(T, info = null, options = null) {
+    // options.includeNearSingular: true or false for this target; left out, the value given at construction is taken.
+    const n = solveForOutput(this, toM4(T), options), out = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = Array.from(this._solutions.subarray(6 * i, 6 * i + 6));
+    if (info) Object.assign(info, this.info);
     return out;
   }
 
-  solve(T, Q) {
+  solve(T, Q, options = null) {
     // the same without allocation: T as a Float64Array(16), row-major; Q a Float64Array(192) that receives the
     // solutions, six angles each.  Returns their number; this.info describes the call.
-    return solve(this, T, Q);
+    const n = solveForOutput(this, T, options);
+    for (let i = 0; i < n * 6; i++) Q[i] = this._solutions[i];
+    return n;
   }
 
-  get info() { return last; }
+  get info() {
+    const n = this._lastCount, mask = new Array(n).fill(false);
+    if (this._lastInclusive)
+      for (let i = 0; i < n; i++) mask[i] = nearSingular(this, this._solutions, i * 6);
+    return { ...this._last, margin: Array.from(this._margins.subarray(0, n)),
+             nearSingularMask: mask, nearSingular: this._last.filteredNearSingular > 0 || mask.some(Boolean) };
+  }
 
   residual(q, T) {
     // max abs pose residual of one solution q (6) or of each of several (n x 6)

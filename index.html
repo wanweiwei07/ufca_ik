@@ -97,7 +97,7 @@
   </div>
   <div class="card">
     <div class="big">Fast</div>
-    <p>all solutions in 23 &micro;s for general geometry and 27&ndash;42 &micro;s for commercial six-axis arms in C++, about 2 ms in Python with NumPy</p>
+    <p>all solutions in 23 &micro;s for general geometry and 28&ndash;44 &micro;s for commercial six-axis arms in C++, about 2 ms in Python with NumPy</p>
   </div>
   <div class="card">
     <div class="big">Complete</div>
@@ -175,12 +175,12 @@
 </section>
 
 <section id="viewer">
-  <h2>All solutions in 3-D</h2>
+  <h2>IK solutions in 3-D</h2>
   <p class="lead">
     Pick a robot and a target. The solutions are computed live in your browser by
     <a href="ufca_ik/ufca_ik.js">ufca_ik.js</a>, the JavaScript implementation of the solver.
     Each view shows one IK solution of the same target pose of the flange, which is drawn as a coordinate frame.
-    The solver returns every solution of the kinematic equations. The solutions that exceed a joint limit
+    Near-singular solutions are labelled, and clearing the box below hides them. The solutions that exceed a joint limit
     or in which the robot collides with itself are shown last, dimmed and labelled.
     Drag to rotate all views together, scroll to zoom, right-drag to pan.
   </p>
@@ -188,8 +188,12 @@
     <div class="row"><span class="lab">Robot</span><div id="robots" class="chips"></div></div>
     <div class="row" id="heldRow"><span class="lab">Held joint</span><div id="groups" class="chips"></div></div>
     <div class="row"><span class="lab">Target</span><div id="targets" class="chips"></div></div>
+    <div class="row">
+      <span class="lab">Solutions</span>
+      <label class="chip near-toggle"><input type="checkbox" id="includeNearSingular" autocomplete="off" checked>Include near-singular solutions</label>
+    </div>
   </div>
-  <p id="info" class="info">&nbsp;</p>
+  <p id="info" class="info" aria-live="polite">&nbsp;</p>
   <div id="stage">
     <canvas id="gl"></canvas>
     <div id="grid"></div>
@@ -198,9 +202,9 @@
   <p id="legend" class="legend"></p>
   <p class="note">
     The first target places the flange in front of the robot with the tool pointing down.
-    &ldquo;Most solutions&rdquo; is the target with the most solutions among 2000 random ones (300 for each
-    held joint of a seven-axis arm). A random target is the forward kinematics of a random feasible joint vector.
-    For a seven-axis arm, one joint is held at an angle within its limits, and the solver returns all solutions of
+    &ldquo;Most solutions&rdquo; selects the highest count before filtering from 2000 random targets
+    (300 for each held joint of a seven-axis arm). A random target is the forward kinematics of a random feasible joint vector.
+    For a seven-axis arm, one joint is held at an angle within its limits, and the solver computes the angles of
     the remaining six joints. When the elbow of an arm with a spherical shoulder and a spherical wrist is held,
     every target has a continuum of solutions, and the solver reports the targets as degenerate.
     The joint limits are those of the robot models. Self-collision is tested between the convex hulls of the
@@ -362,10 +366,10 @@ print(len(Q))                                                         # 8
 ik = UfcaIKC.from_urdf("my_robot.urdf")                               # a 6R arm from a URDF file
 ik7 = UfcaIKC.from_urdf("my_arm7.urdf", locked={"joint3": 0.4})       # 7-axis arm, joint 3 held</code></pre>
   <p>
-    The solver reads DH parameters or a URDF file, holds the extra joints of a redundant arm at given angles, and
-    returns every solution with its angles in <span class="m">[-\pi,\pi)</span>. The times of the table above are
-    those of the C++ implementation. The Python implementation takes 1.5 ms per query for general geometry and 1.8 to
-    2.5 ms for commercial six-axis arms on the same processor.
+    The solver reads DH parameters or a URDF file and holds the extra joints of a redundant arm at given angles. It returns
+    all solutions found and flags the near-singular ones, which <code>include_near_singular=False</code> leaves out. The
+    times of the table above are those of the C++ implementation. The Python implementation takes 1.5 ms per query for
+    general geometry and 1.8 to 2.5 ms for commercial six-axis arms on the same processor.
   </p>
   <p>
     For use without Python, the C++ implementation is the single file
@@ -379,7 +383,7 @@ import { UfcaIK } from './ufca_ik.js';
 const H = Math.PI / 2;
 const ik = UfcaIK.fromDH({ d: [0, 0, 0, 0.5, 0, 0], a: [0, 0.6, 0, 0, 0.13, 0], alpha: [H, 0, -H, H, H, 0] });
 const T = ik.fk([0.1, -0.5, 0.3, -1.2, 0.4, 0.9]);
-const Q = ik.ik(T);                                       // array of 6-vectors
+const Q = ik.ik(T);                                        // array of 6-vectors
 // UfcaIK.fromURDF(urdfText, { locked: { joint3: 0.4 } }) reads a URDF file's text</code></pre>
   <p><a class="btn primary" href="https://pypi.org/project/ufca-ik/">Package on PyPI</a> <a class="btn" href="https://github.com/wanweiwei07/ufca_ik">Code on GitHub</a></p>
 </section>
@@ -486,7 +490,7 @@ Q = ik.ik(T)                                 # T: 4 x 4 target pose of the last 
       the redundancy of the arm.
     </p>
 <pre><code>ik7 = UfcaIKC.from_urdf("my_arm7.urdf", locked={"joint3": 0.4})      # joint3 is held at 0.4 rad
-Q = ik7.ik(T)                                                        # (n, 6): the angles of the six free joints</code></pre>
+Q = ik7.ik(T)                                                       # (n, 6): the angles of the six free joints</code></pre>
   </details>
   <details class="qa">
     <summary>Can I use it in MoveIt?</summary>
@@ -505,7 +509,7 @@ Q = ik7.ik(T)                                                        # (n, 6): t
   <details class="qa">
     <summary>Does the solver apply joint limits?</summary>
     <p>
-      No. It returns every solution of the kinematic equations, with each angle in <span class="m">[-\pi,\pi)</span>.
+      No. Joint limits do not remove solutions. Without limits, each angle is in <span class="m">[-\pi,\pi)</span>.
       The solutions outside the limits of a robot are removed afterwards. For a joint whose range is larger than one
       turn, the same angle plus or minus one turn is a further solution.
     </p>
@@ -524,11 +528,18 @@ Q = ik7.ik(T)                                                        # (n, 6): t
   <details class="qa">
     <summary>Does it find all solutions?</summary>
     <p>
-      The solver is designed to return every isolated solution, that is, every solution that is not part of a
-      continuum. A 6R manipulator has at most 16 of them for one target. In the experiments of the paper, the solver
-      finds every solution of a multistart numerical reference on 2,000 random manipulators, on 1,375 manipulators
-      with special geometry, and on 15 commercial arms. The paper conjectures that the fallback of the solver fails
-      only for targets with infinitely many solutions. No exception was found in the experiments.
+      The method is complete in exact arithmetic. A 6R manipulator has at most 16 isolated solutions for one target,
+      and the equations of the paper yield every one of them. The paper conjectures that the fallback of the solver
+      fails only for targets with infinitely many solutions. No exception was found in the experiments.
+    </p>
+    <p>
+      The implementation computes in floating-point arithmetic, so it is checked by experiment. It finds every
+      solution of a multistart numerical reference on 2,000 random manipulators, on 1,375 manipulators with special
+      geometry, and on 15 commercial arms. Close to a singular configuration, two solutions can lie very near each
+      other. There the solver may miss one of the two, or return two nearly equal rows, even for a target reported as
+      regular. Such rows are flagged in <code>info["near_singular_mask"]</code>, and
+      <code>include_near_singular=False</code> leaves them out. In our tests no solution away from singular
+      configurations was missed.
     </p>
   </details>
   <details class="qa">

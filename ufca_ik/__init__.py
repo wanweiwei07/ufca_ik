@@ -2,13 +2,14 @@
 
     from ufca_ik import UfcaIK
     ik = UfcaIK.from_dh(d, a, alpha)      # or UfcaIK.from_urdf(path), UfcaIK(B, [F1, ..., F6])
-    Q = ik.ik(T)                          # (n, 6): all solutions for the 4x4 target pose T
+    Q = ik.ik(T)                          # all solutions found, near-singular ones included
+    Q = ik.ik(T, include_near_singular=False)  # leave near-singular ones out for this target
 
 UfcaIKC is the same solver through the compiled C++ implementation (cpp/ufca_ik.cpp; the README gives the build command).
 """
 from .ufca_ik import UfcaIK, rotation
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 __all__ = ["UfcaIK", "UfcaIKC", "rotation"]
 
 
