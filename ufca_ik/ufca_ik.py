@@ -9,7 +9,15 @@ its transforms.  Arms with more than six revolute joints are solved with the ext
     FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6, each joint turning about the z axis of its frame.
 
 Lengths must be in meters and angles in radians.  A sum of the six link offset lengths above 50 m is rejected.
+The computation is made with all lengths divided by the size of the arm, the sum of the lengths of its six link offsets, so
+that no test depends on the unit of length or on the size of the arm.
+The target T is a 4x4 rigid transform.  A rotation part that differs from a rotation matrix by rounding (a pose read from a
+file, a float32 matrix) is replaced by the nearest rotation matrix, and the solutions reach that target.  A target that is
+not a rigid transform raises ValueError: an entry that is not finite, a last row other than (0, 0, 0, 1), a determinant of
+the rotation part that is not positive, or an entry of R^T R - I above 1e-2.
 Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are one solution and are returned once.
+Two solutions at which the Jacobian is singular (sixth singular value below 1e-10 of the first) are one solution when
+they are closer than 1e-3 rad: around such a solution the pose is flat, and postures up to that distance meet it.
 The solutions come in a fixed order.  Without joint limits: by the first joint angle, then the second, and so on.  With
 joint limits (read from a URDF file, or given as limits=[(lower, upper) or None, ...] in radians): every angle of a joint
 with a limit is given in the turn nearest to the middle of its range, and the solutions are ordered by their margin, the
@@ -34,11 +42,13 @@ Outline
        Each gives 14 Raghavan-Roth quantities; each right side is linear in 8 products of sines and cosines, which the left
        null space N of its coefficient matrix removes: 6 equations per arrangement, 8 independent ones together, each of
        degree one in (1, cos, sin) of q3, q4 and q5.  All coefficients come from values on 3-point grids.
-    2. q4 (the MIDDLE retained joint) is fixed.  Eight combinations of the equations, each times the four
-       multipliers {cos, sin}(q3/2) x {cos, sin}(q5/2), are linear in 16 unknowns:  M(q4) n = 0,  M = M0 + Mc cos q4 + Ms sin q4
-       (32 x 16, real).  Projected on the left null space of M(q*) at a reference angle q*, S(q4) = N*^T M(q4) is 16 x 16
-       and vanishes at q*:  S = 2 sin(psi) (cos(psi) R' - sin(psi) P),  psi = (q4 - q*) / 2.  The candidates for q4 are the
-       real eigenvalues tan(psi) of the 16 x 16 matrix P^-1 R'.
+    2. q4 (the MIDDLE retained joint) is fixed.  Eight orthonormal combinations of the equations (a basis of their span),
+       each times the four multipliers {cos, sin}(q3/2) x {cos, sin}(q5/2), are linear in 16 unknowns:  M(q4) n = 0,
+       M = M0 + Mc cos q4 + Ms sin q4  (32 x 16, real).  Projected on the left null space of M(q*) at a reference angle q*,
+       S(q4) = N*^T M(q4) is 16 x 16 and vanishes at q*:  S = 2 sin(psi) (cos(psi) R' - sin(psi) P),  psi = (q4 - q*) / 2.
+       The candidates for q4 are the real eigenvalues tan(psi) of the pencil (R', P).  They are the eigenvalues of the
+       matrix P^-1 R' when the condition number of P is at most 1e6.  Above that the entries of P^-1 R' are large and its
+       eigenvalues are inaccurate, and the QZ algorithm is used, which takes them from R' and P without an inverse.
     3. Per q4 the equations are a LINEAR system in the 8 products of (1, cos q3, sin q3) x (1, cos q5, sin q5): its null
        vector gives q3 and q5.  When that vector is not accurately such a product (several solutions share q4, or the root
        is inaccurate), q3 comes from a 6 x 6 eigenvalue problem and q5 from a null vector, or with the roles of the two
@@ -46,14 +56,31 @@ Outline
     4. (q1, q2) and q6 follow in closed form, then Newton steps and a final check of the pose (so the tests that select
        candidates are permissive: a returned solution is always correct).
     5. Rank test.  For some geometries the 16 x 16 problem of a set of retained joints is rank deficient for every
-       target.  Per target the 16 x 16 problem of one set is tried.  If it does not pass the test, the fallback is used:
-       the equations times the two multipliers {cos, sin}(q3/2) (12 unknowns, a 24 x 24 real eigenvalue problem), for the
-       set whose problem is well conditioned.  Nothing is tested at construction: the passes and failures of each set are
-       counted during the solves, and the set that is tried is the first one, in a fixed order, that seldom fails.
-    6. info['regular'] is False when the target is reported as degenerate: no set passes the rank test and the fallback
-       fails its test, an angle is not determined at a root, or the Jacobian is singular at a returned solution (a
-       multiple solution or a point of a continuum).
-       info['near_singular'] reports whether any solution had spatial Jacobian sigma_min <= 1e-3 before filtering.
+       target.  Nothing is tested at construction.  A set whose problem does not pass the test for a target is left
+       out for that target.  The fallback is the equations times the two multipliers {cos, sin}(q3/2) (12 unknowns, a
+       24 x 24 real eigenvalue problem), for the set whose problem is well conditioned.  It is solved if the set tried
+       first does not pass the test and no other set is certified (step 7).
+    6. info['regular'] is True only if a set is certified for the target (step 7), no angle is left undetermined at a
+       root, and the Jacobian is not singular at a returned solution (a multiple solution or a point of a continuum).
+    7. Certificate.  Every root of the 16 x 16 problem belongs to one solution, so a set of retained joints is certified
+       for a target if the number of its roots that count as real, with multiplicity, equals the number of solutions
+       it returns: every such root has then given its solution.  A solution can be lost when several solutions share
+       the hidden angle or nearly do, because the two other retained angles are then read at an inaccurate multiple
+       root.  Another set has another hidden joint, which separates these solutions.  The sets are therefore tried in
+       their order until one is certified, and its solutions are returned.  This is the first set for nearly all
+       targets of an ordinary arm.  A set is not certified either if a complex root lies so close to the real axis that it
+       may be a real one within the accuracy of the problem: two nearly equal real roots can be computed as a complex
+       pair, and the count would then hold with both solutions missing.  The distance allowed for is the error of a double
+       root, 4 sqrt(eps c) by the QZ algorithm and 4 c sqrt(eps) otherwise, c being the condition number of P.
+       If no set is certified, the solutions of all sets that pass the rank test are
+       returned together, with those of the fallback if the set tried first fails the rank test, and with those of
+       the 24 x 24 problems of all six sets if none passes it.  The passes and failures of the sets are counted during
+       the solves: a pass for the set that is certified, a failure for the set tried first if another one is
+       certified.  The set tried first is the first one, in a fixed order, that seldom fails.  With kept=k only that
+       set is used: its 16 x 16 problem, or its 24 x 24 problem if that fails the rank test, which then decides
+       info['regular'].
+       info['near_singular'] reports whether any solution had spatial Jacobian sigma_min <= 1e-3 before filtering, with
+       lengths in units of the size of the arm.
        info['filtered_near_singular'] counts excluded rows. info['near_singular_mask'] follows the returned rows.
 """
 import functools
@@ -129,9 +156,15 @@ def _fk_batch(Q, Fs, B, frames=False):
     return (M, W, O) if frames else M
 
 
+def _scaled(M, s):
+    """the transform M with its translation part times s"""
+    M = np.array(M, float); M[..., :3, 3] *= s
+    return M
+
+
 def _near_singular_mask(Q, Fs, B):
     """True for each solution in Q at which the smallest singular value of the spatial Jacobian (twists in the frame of B,
-    lengths in meters) is at most 1e-3."""
+    lengths as B and Fs give them) is at most 1e-3.  The solver passes B and Fs in units of the size of the arm."""
     mask = np.zeros(len(Q), dtype=bool)
     if len(Q):
         _, w, o = _fk_batch(Q, Fs, B, frames=True)
@@ -194,19 +227,41 @@ def _q14(M):
     return np.concatenate([l, p, pp[..., None], pl[..., None], px, pp[..., None] * l - 2 * pl[..., None] * p], -1)
 
 
-def _unique(qs, res=None, tol=1e-5):
+def _unique(qs, res=None, tol=1e-5, flat=None, flat_tol=1e-3):
     """qs without repetitions: of the configurations closer than tol one is kept, the one with the smallest residual
-    in res (the first one when res is not given), at the place of the first"""
-    out, best = [], []
+    in res (the first one when res is not given), at the place of the first.  flat marks the configurations at which
+    the pose is flat (see refine): two of these count as one when they are closer than flat_tol."""
+    out, best, fl = [], [], []
     for i, q in enumerate(qs):
-        r = 0.0 if res is None else res[i]
+        r = 0.0 if res is None else res[i]; f = flat is not None and bool(flat[i])
         for j, u in enumerate(out):
-            if np.linalg.norm(_wrap(q - u)) <= tol:
-                if r < best[j]: out[j], best[j] = q, r
+            d = np.linalg.norm(_wrap(q - u))
+            if d <= tol or (f and fl[j] and d <= flat_tol):
+                if r < best[j]: out[j], best[j], fl[j] = q, r, f
                 break
         else:
-            out.append(q); best.append(r)
+            out.append(q); best.append(r); fl.append(f)
     return out
+
+
+_BAD_TARGET = ("T must be a rigid transform: a real 4 x 4 matrix with finite entries, last row (0, 0, 0, 1) and a rotation "
+               "part that is a rotation matrix (an entry of R^T R - I above 1e-2, or a determinant that is not positive, is rejected).")
+
+
+def _target(T):
+    """The target as it is solved.  A rotation part that is orthonormal to 1e-14 is taken as given.  One that differs from a
+    rotation matrix by rounding (a pose read from a file, a float32 matrix) is replaced by the nearest rotation matrix, the
+    orthogonal factor of its polar decomposition.  ValueError if T is not a rigid transform."""
+    if np.iscomplexobj(T): raise ValueError(_BAD_TARGET)
+    T = np.asarray(T, float)
+    if T.shape != (4, 4) or not np.isfinite(T).all() or np.abs(T[3] - (0, 0, 0, 1)).max() > 1e-8: raise ValueError(_BAD_TARGET)
+    R = T[:3, :3]; dev = np.abs(R.T @ R - np.eye(3)).max()
+    if dev > 1e-2 or np.linalg.det(R) <= 0: raise ValueError(_BAD_TARGET)
+    if dev <= 1e-14 and (T[3] == (0, 0, 0, 1)).all(): return T
+    P = np.eye(4); P[:3, 3] = T[:3, 3]
+    if dev <= 1e-14: P[:3, :3] = R
+    else: U, _, Vh = np.linalg.svd(R); P[:3, :3] = U @ Vh
+    return P
 
 
 def _reject_link_lengths():
@@ -338,13 +393,113 @@ _PC = np.array([[1, 0, 0, 0], [.5, 0, .5, 0], [0, .5, 0, .5]])                  
 _PS = np.array([[0, 1, 0, 0], [0, -.5, 0, .5], [.5, 0, -.5, 0]])                  # (1, cos q, sin q) sin(q/2)
 _DELTAS = (0.6435, 2.2143, -1.3101, -2.8274)                                      # reference angles, tried in turn
 _ORDER = (0, 5, 4, 1, 3, 2)          # kept triples in order of cost: no / one / two left sides depend on the target
-_GM, _G3, _G8 = {}, {}, {}
+_GM, _G3 = {}, {}
+_EPS = float(np.finfo(float).eps)
 
 
 def _proj(cache, rows, cols):
     if (rows, cols) not in cache:
         cache[(rows, cols)] = np.random.default_rng(1000 * rows + cols).standard_normal((rows, cols))
     return cache[(rows, cols)]
+
+
+def _row_basis(R, m=8):
+    """m orthonormal rows that span the rows of R (n x 27), reshaped to (m, 3, 3, 3): Gram-Schmidt with the largest remaining
+    row first, each new row orthogonalized twice.  None if the rows of R span fewer than m dimensions."""
+    A = R.reshape(len(R), 27).copy(); out = np.zeros((m, 27)); top = 0.0
+    for e in range(m):
+        nrm = (A * A).sum(1); i = int(np.argmax(nrm))
+        if e == 0: top = nrm[i]
+        if nrm[i] <= 1e-20 * top: return None
+        v = A[i] / math.sqrt(nrm[i]); v -= out[:e].T @ (out[:e] @ v); v /= math.sqrt(v @ v)
+        out[e] = v; A -= np.outer(A @ v, v)
+    return out.reshape(m, 3, 3, 3)
+
+
+def _reflect(x):
+    """v and beta of the reflection I - beta v v^T that maps x to a multiple of the first unit vector (beta = 0 if x = 0)"""
+    s = math.sqrt(x @ x)
+    if s == 0.0: return x, 0.0
+    v = x.copy(); v[0] += s if x[0] >= 0 else -s
+    return v, 2.0 / (v @ v)
+
+
+def _qz_eigvals(A, B):
+    """The eigenvalues of the real pencil A - lambda B by the QZ algorithm (Moler and Stewart), which transforms A and B by
+    orthogonal matrices only and never forms B^-1 A.  Returns alpha_r, alpha_i, beta with lambda = (alpha_r + i alpha_i) /
+    beta, or None if the iteration does not converge.  B must not be singular to working precision."""
+    A = np.array(A, float); B = np.array(B, float); n = len(A)
+    for k in range(n - 1):                                             # B to upper triangular form
+        v, beta = _reflect(B[k:, k])
+        if beta:
+            B[k:, k:] -= beta * np.outer(v, v @ B[k:, k:]); A[k:] -= beta * np.outer(v, v @ A[k:])
+        B[k + 1:, k] = 0.0
+    for k in range(n - 2):                                             # A to upper Hessenberg form, B stays triangular
+        for l in range(n - 1, k + 1, -1):
+            a, b = A[l - 1, k], A[l, k]
+            if b != 0.0:                                               # rows l-1, l: A[l, k] becomes zero
+                r = math.hypot(a, b); G = np.array([[a, b], [-b, a]]) / r
+                A[[l - 1, l], k:] = G @ A[[l - 1, l], k:]; B[[l - 1, l], l - 1:] = G @ B[[l - 1, l], l - 1:]; A[l, k] = 0.0
+            a, b = B[l, l], B[l, l - 1]
+            if b != 0.0:                                               # columns l-1, l: B[l, l-1] becomes zero
+                r = math.hypot(a, b); G = np.array([[a, b], [-b, a]]) / r
+                B[:l + 1, [l - 1, l]] = B[:l + 1, [l - 1, l]] @ G; A[:, [l - 1, l]] = A[:, [l - 1, l]] @ G; B[l, l - 1] = 0.0
+    # QZ steps with two shifts on the active block [l, en]: only that block is updated, which is enough for the eigenvalues
+    epsa, epsb = _EPS * np.abs(A).sum(1).max(), _EPS * np.abs(B).sum(1).max()
+    safe = lambda b: b if abs(b) >= epsb else (epsb if b >= 0 else -epsb)
+    en = n - 1; its = total = 0
+    while en >= 0:
+        l = en
+        while l > 0 and abs(A[l, l - 1]) > epsa: l -= 1
+        if l > 0: A[l, l - 1] = 0.0
+        if l >= en - 1:                                                # a block of order 1 or 2 has split off
+            en = l - 1; its = 0; continue
+        if total == 30 * n: return None
+        its += 1; total += 1
+        b11, b22, b33, b44 = safe(B[l, l]), safe(B[l + 1, l + 1]), safe(B[en - 1, en - 1]), safe(B[en, en])
+        a11, a12, a21, a22 = A[l, l] / b11, A[l, l + 1] / b22, A[l + 1, l] / b11, A[l + 1, l + 1] / b22
+        a33, a34, a43, a44 = A[en - 1, en - 1] / b33, A[en - 1, en] / b44, A[en, en - 1] / b33, A[en, en] / b44
+        b12, b34 = B[l, l + 1] / b22, B[en - 1, en] / b44
+        # the shifts are the eigenvalues of the trailing block of order 2 of A B^-1: their sum and their product
+        ssum, sprod = a33 + a44 - a43 * b34, a33 * a44 - a34 * a43
+        if its % 10 == 0:
+            # exceptional shifts: a pair next to the last diagonal entry, at a distance of the size of the entries below the
+            # diagonal, so that the progress made so far is kept
+            e = abs(a43) + abs(A[en - 1, en - 2] / safe(B[en - 2, en - 2]))
+            ssum, sprod = 2 * a44 + 1.5 * e, a44 * a44 + 1.5 * e * a44 + e * e
+        # first column of (A B^-1 - s1)(A B^-1 - s2), divided by a21
+        x = np.array([(a11 * a11 - ssum * a11 + sprod) / a21 + a12 - a11 * b12, a11 + a22 - a21 * b12 - ssum, A[l + 2, l + 1] / b22])
+        for k in range(l, en):
+            m = min(3, en - k + 1); c0 = max(k - 1, l); r1 = min(k + 3, en) + 1          # m rows and columns: 3, and 2 in the last step
+            v, beta = _reflect(x[:m])                                  # rows k .. k+m-1: the entries below A[k, k-1] become zero
+            if beta:
+                A[k:k + m, c0:en + 1] -= beta * np.outer(v, v @ A[k:k + m, c0:en + 1])
+                B[k:k + m, k:en + 1] -= beta * np.outer(v, v @ B[k:k + m, k:en + 1])
+            if k > l: A[k + 1:k + m, k - 1] = 0.0
+            for j in range(m, 1, -1):                                  # columns k .. k+j-1: B[k+j-1, k .. k+j-2] becomes zero
+                v, beta = _reflect(B[k + j - 1, k:k + j][::-1])
+                if beta:
+                    v = v[::-1]
+                    A[l:r1, k:k + j] -= beta * np.outer(A[l:r1, k:k + j] @ v, v)
+                    B[l:k + j, k:k + j] -= beta * np.outer(B[l:k + j, k:k + j] @ v, v)
+                B[k + j - 1, k:k + j - 1] = 0.0
+            x = A[k + 1:min(k + 4, en + 1), k].copy()
+    ar, ai, be = np.zeros(n), np.zeros(n), np.zeros(n); i = 0          # the eigenvalues of the diagonal blocks of order 1 and 2
+    while i < n:
+        if i == n - 1 or A[i + 1, i] == 0.0:
+            ar[i], be[i] = A[i, i], B[i, i]; i += 1; continue
+        p2 = B[i, i] * B[i + 1, i + 1]                                 # p2 lambda^2 + p1 lambda + p0 = 0
+        p1 = -(A[i, i] * B[i + 1, i + 1] + A[i + 1, i + 1] * B[i, i] - A[i + 1, i] * B[i, i + 1])
+        p0 = A[i, i] * A[i + 1, i + 1] - A[i, i + 1] * A[i + 1, i]
+        disc = p1 * p1 - 4 * p2 * p0
+        if disc >= 0:                                                  # two real eigenvalues, q / p2 and p0 / q
+            q = -0.5 * (p1 + (math.sqrt(disc) if p1 >= 0 else -math.sqrt(disc)))
+            ar[i], be[i] = q, p2
+            ar[i + 1], be[i + 1] = (p0, q) if q != 0 else (0.0, 1.0)
+        else:
+            ar[i] = ar[i + 1] = -0.5 * p1; ai[i] = 0.5 * math.sqrt(-disc); ai[i + 1] = -ai[i]; be[i] = be[i + 1] = p2
+        i += 2
+    return ar, ai, be
 
 
 def _mobius_roots(K0, Kc, Ks, deltas=_DELTAS, root_tol=2e-3):
@@ -379,18 +534,23 @@ def _left_B(Gi):
 class UfcaIK:
     def __init__(self, B, Fs, tol=1e-12, kept=None, seed=0, limits=None, *, include_near_singular=True):
         """kept: None (choose automatically) or the index k of a kept triple, joints (k+3, k+4, k+5) counted cyclically;
-        tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged);
+        tol: largest pose residual of a returned solution, with lengths in units of the size of the arm (a candidate counts
+        only when the Newton steps have converged);
         limits: None (or False) or six entries (lower, upper) in radians or None: they set the form and the order of the
         solutions"""
         self.include_near_singular = bool(include_near_singular)
         self._lim = _limits(limits)
         self.B, self.Fs, self.tol = np.array(B, float), [np.array(F, float) for F in Fs], tol
-        size = sum(np.linalg.norm(F[:3, 3]) for F in self.Fs)          # sum of the lengths of the six link offsets
-        if size > 50:
+        size = sum(np.linalg.norm(F[:3, 3]) for F in self.Fs)          # the size of the arm: the sum of the lengths of the six
+        if size > 50:                                                  # link offsets, which no reach of the arm can exceed
             _reject_link_lengths()
-        self.Fi = [np.linalg.inv(x) for x in self.Fs]; self._L = {}
+        # Every computation is made with lengths in units of the size of the arm: the links here, each target where it enters
+        # (_unit).  The tests then mean the same for a small and a large arm, and for any unit of length.
+        self._size = size if size > 0 else 1.0
+        self._Bu, self._Fu = _scaled(self.B, 1 / self._size), [_scaled(F, 1 / self._size) for F in self.Fs]
+        self._Fi = [np.linalg.inv(x) for x in self._Fu]; self._L = {}
         for k in range(6):                                             # left sides that do not depend on the target
-            G = self.Fs[k:5] + [None] + self.Fs[:k]; Gi = self.Fi[k:5] + [None] + self.Fi[:k]
+            G = self._Fu[k:5] + [None] + self._Fu[:k]; Gi = self._Fi[k:5] + [None] + self._Fi[:k]
             self._L[k] = (_left_A(G) if k not in (1, 2, 3) else None, _left_B(Gi) if k not in (2, 3, 4) else None)
         self._kept, self._free, self._seed = kept, kept is None, seed  # free: the set of retained joints is chosen per target
         self._np, self._nf, self._stale = [0] * 6, [0] * 6, 0           # passes and failures of the 16 x 16 problem of each set
@@ -431,24 +591,30 @@ class UfcaIK:
         q = np.asarray(q, float); M = _fk_batch(np.atleast_2d(q), self.Fs, self.B); return M[0] if q.ndim == 1 else M
 
     # ------------------------------------------------------------------ step 0 / 5: the kept triple
-    def chain(self, k, T):
-        """the loop started at joint k + 1: link transforms G1 .. G6; the target (in meters) sits in G[5 - k]"""
-        return self.Fs[k:5] + [self.Fs[5] @ np.linalg.inv(T) @ self.B] + self.Fs[:k]
+    def _unit(self, T):
+        """the target T with its lengths in units of the size of the arm"""
+        return T if self._size == 1.0 else _scaled(T, 1 / self._size)
 
-    # Since version 0.2.0 nothing is tested at construction.  For a target, the 16 x 16 problem of ONE set of retained joints is
-    # tried; if its rank test fails, the 24 x 24 path is used, which chooses among the six sets by itself.  Which set is tried
-    # is decided from the passes and failures that the solves have counted (old counts fade), so a set that keeps failing
-    # gives way to the next one.  A failure is counted only when the solve ends with the target reported as regular (since
-    # version 0.2.2): a degenerate target, one with a continuum of solutions for example, can make the problem of a set fail
-    # that passes for the regular targets of the arm.  The counts only decide which set is tried first, never whether a
-    # solution is found.
+    def chain(self, k, T):
+        """the loop started at joint k + 1: link transforms G1 .. G6, with lengths in units of the size of the arm; the
+        target sits in G[5 - k]"""
+        return self._Fu[k:5] + [self._Fu[5] @ np.linalg.inv(self._unit(T)) @ self._Bu] + self._Fu[:k]
+
+    # Nothing is tested at construction.  For a target, the 16 x 16 problem of ONE set of retained joints is tried first; the
+    # other sets follow only if that set is not certified (step 7).  Which set is tried first is decided from the passes and
+    # failures that the solves have counted (old counts fade), so a set that keeps failing gives way to the next one.  A pass
+    # is counted for the set that is certified, a failure for the set tried first if another one is certified.  A target for
+    # which no set is certified, one with a continuum of solutions for example, is not counted: it can make the problem of a
+    # set fail that passes for the regular targets of the arm.  The counts only decide the order of the tries, never whether
+    # a solution is found.
     def _qualifies(self, k):
         """a set qualifies unless it has failed twice or more and in more than one eighth of its counted tries"""
         f, n = self._nf[k], self._nf[k] + self._np[k]; return not (f >= 2 and f * 8 > n)
 
     def _first_set(self, solving=False):
         """the set whose 16 x 16 problem is tried: the first one in _ORDER that qualifies; if none does, the one with the
-        smallest share of failures if that share is below one half, else None (the 24 x 24 path at once)"""
+        smallest share of failures if that share is below one half, else None (no set is preferred: all six are tried in
+        their order)"""
         best, share = None, 0.5
         for k in _ORDER:
             if self._qualifies(k): return k
@@ -473,8 +639,9 @@ class UfcaIK:
     def settle(self):
         """the first counts, from three random targets of the arm itself: the set that a solve would try is tried on them
         until it has three counted tries.  Optional: the choice of the first solves then does not rest on the caller's targets.
-        The targets are solved completely, so a failure is counted as in any solve; on an arm whose targets are all degenerate
-        nothing is counted, and the three targets are tried once."""
+        The targets are solved completely, with that set alone: a pass is counted if the set is certified for the target, a
+        failure if it is not and the target is not found degenerate.  On an arm whose targets are all degenerate nothing is
+        counted, and the three targets are tried once."""
         if not self._free: return
         Ts = None; skipped = [0] * 6                                    # tries of a set that were not counted
         for _ in range(18):
@@ -485,7 +652,7 @@ class UfcaIK:
             at = n + skipped[k]
             if at >= 3: return                                          # the three targets are used up for this set
             if Ts is None: Ts = _fk_batch(np.random.default_rng(self._seed).uniform(-np.pi, np.pi, (3, 6)), self.Fs, self.B)
-            self._solve(Ts[at], None, k)
+            self._solve(Ts[at], None, k, _others=False)
             if self._np[k] + self._nf[k] == n: skipped[k] += 1
 
     @property
@@ -519,8 +686,11 @@ class UfcaIK:
 
     # ------------------------------------------------------------------ step 2: the hidden angle q4
     def roots_q4_16(self, R, root_tol=2e-3):
-        """main path: real eigenvalues of a 16 x 16 matrix.  Returns angles, regular?"""
-        n = len(R); R8 = np.einsum('er,rabc->eabc', _proj(_G8, 8, n), R)
+        """main path: the real eigenvalues of a 16 x 16 problem.  Returns the angles, regular?, and the number of
+        eigenvalues that count as real, with multiplicity (roots closer than 1e-9 are returned once).  That number is -1
+        if a complex eigenvalue lies so close to the real band that it may be a real one (step 7)."""
+        R8 = _row_basis(R)                                              # 8 orthonormal equations
+        if R8 is None: return np.zeros(0), False, 0
         M = [np.concatenate([np.einsum('rag,ak,gl->rkl', R8[:, :, b, :], P, Pp).reshape(8, 16) for P in (_PC, _PS) for Pp in (_PC, _PS)])
              for b in range(3)]                                                             # 32 x 16 each
         best = None
@@ -529,14 +699,25 @@ class UfcaIK:
             Qf, Rf = np.linalg.qr(M[0] + M[1] * cs + M[2] * sn, mode='complete'); dg = np.abs(np.diag(Rf))
             if dg.min() <= 1e-10 * dg.max(): continue                                       # q* is a root, or the 32 rows are dependent
             Sc, Ss = Qf[:, 16:].T @ M[1], Qf[:, 16:].T @ M[2]
-            P, Rp = Sc * cs + Ss * sn, Ss * cs - Sc * sn; c = np.linalg.cond(P)
+            P, Rp = Sc * cs + Ss * sn, Ss * cs - Sc * sn; c = np.linalg.cond(P, 1)          # in the 1-norm, as in the C++ code
             if best is None or c < best[0]: best = (c, ts, P, Rp)
             if c < 1e6: break
-        if best is None or best[0] > 1e7: return np.zeros(0), False
-        c, ts, P, Rp = best; lam = np.linalg.eigvals(np.linalg.solve(P, Rp))
-        lam = lam[np.abs(lam.imag) <= root_tol * (1 + lam.real ** 2) / 2].real
-        th = np.sort(_wrap(ts + 2 * np.arctan(lam)))
-        return (th[np.r_[True, np.diff(th) > 1e-9]] if len(th) else th), True
+        if best is None or best[0] > 1e7: return np.zeros(0), False, 0
+        c, ts, P, Rp = best
+        # The eigenvalues tan(psi) = x / w (+ i y / w).  P^-1 R' has entries of the size of cond(P), and its eigenvalues are
+        # found with an error that grows with these entries.  Above 1e6 the eigenvalues are therefore taken from the
+        # pencil (R', P) itself.  slack: the error of a double root, in radians.
+        z = _qz_eigvals(Rp, P) if c > 1e6 else None
+        if z is None:
+            lam = np.linalg.eigvals(np.linalg.solve(P, Rp)); x, y, w = lam.real, lam.imag, np.ones(len(lam))
+            slack = 4 * c * math.sqrt(_EPS)
+        else:
+            x, y, w = z; slack = 4 * math.sqrt(_EPS * c)
+        im = 2 * np.abs(y * w) / (w * w + x * x)                        # imaginary part of the angle, to first order
+        real = im <= root_tol
+        nreal = -1 if ((im > root_tol) & (im <= root_tol + slack)).any() else int(real.sum())
+        th = np.sort(_wrap(ts + 2 * np.arctan2(x[real], w[real])))
+        return (th[np.r_[True, np.diff(th) > 1e-9]] if len(th) else th), True, nreal
 
     def roots_q4_24(self, R):
         """last resort: two multipliers, 12 unknowns, real eigenvalues of a 24 x 24 matrix"""
@@ -552,13 +733,18 @@ class UfcaIK:
         return th, ok, cn
 
     # ------------------------------------------------------------------ step 3: q3, q5 for one q4
-    def linear_q3q5(self, R, t4):
+    def linear_q3q5(self, R, t4, *, _kernels=None):
         """the equations as a linear system in the 8 products.  Returns [(q3, q5)] or [], and whether that is conclusive:
         if not (rank < 8, or the null vector is not accurately a product because the root q4 is inaccurate), the general
         path is consulted too.  Every candidate is refined and its pose is checked, so the tests here are permissive."""
         H = np.einsum('rabg,b->rag', R, [1.0, np.cos(t4), np.sin(t4)]).reshape(len(R), 9); _, s, Vh = np.linalg.svd(H)
         if s[8] > 1e-2 * s[0]: return [], True                         # rank 9: no solution at this q4
-        if s[7] <= 1e-7 * s[0]: return [], False                       # rank < 8: several solutions share this q4
+        if s[7] <= 1e-7 * s[0]:                                       # rank < 8: several solutions share this q4
+            if _kernels is not None:
+                rank = int((s > 1e-7 * s[0]).sum())
+                if 0 < rank <= 6:
+                    _kernels.append((t4, Vh[:rank].reshape(rank, 3, 3)))
+            return [], False
         m = Vh[8]
         if abs(m[0]) < 1e-9 * np.abs(m).max(): return [], False
         m = m / m[0]; c5, s5, c3, s3 = m[1], m[2], m[3], m[6]
@@ -600,8 +786,8 @@ class UfcaIK:
                     if abs(v[0]) > 1e-9: out.append((t3, np.arctan2(v[2] / v[0], v[1] / v[0])))
         return [(b, a) for (a, b) in out] if swap else out
 
-    def read_q3q5(self, R, t4):
-        pairs, sure = self.linear_q3q5(R, t4)
+    def read_q3q5(self, R, t4, *, _kernels=None):
+        pairs, sure = self.linear_q3q5(R, t4) if _kernels is None else self.linear_q3q5(R, t4, _kernels=_kernels)
         return pairs if sure else pairs + self.roots_q3q5(R, t4)
 
     # ------------------------------------------------------------------ step 4: q1, q2, q6 in closed form
@@ -631,58 +817,197 @@ class UfcaIK:
         return out
 
     # ------------------------------------------------------------------ refinement, check of the pose, all solutions
-    def refine(self, Q, T):
-        """Newton steps on the candidates Q for the target T (in meters); those that converge are the solutions"""
-        Fs, B = self.Fs, self.B
+    def refine(self, Q, T, *, _curves=None):
+        """Newton steps on the candidates Q for the target T; those that converge are the solutions"""
+        Fs, B, T = self._Fu, self._Bu, self._unit(T)
         Q = _polish_batch(Q, Fs, B, T); res = np.abs(_pose_res_batch(Q, Fs, B, T)).max(1)
         slow = res >= 1e-12                                             # inaccurate candidates (nearly multiple roots): more steps
         if slow.any():
             Q[slow] = _polish_batch(Q[slow], Fs, B, T, iters=24); res[slow] = np.abs(_pose_res_batch(Q[slow], Fs, B, T)).max(1)
         keep = res < self.tol; Q, res = Q[keep], res[keep]              # not converged on the target: no solution
+        flat = None
         if len(Q):                                                      # a solution with a singular Jacobian (a multiple solution
             sv = np.linalg.svd(_res_jac_batch(Q, Fs, B, T)[1], compute_uv=False)                  # or a point of a continuum):
             if (sv[:, -1] < 1e-7 * sv[:, 0]).any(): self._continuum = True                           # the target is not regular
-        return np.array(_unique([_wrap(q) for q in Q], res)).reshape(-1, 6)
+            # Where the sixth singular value is below 1e-10 of the first, the pose is flat: postures up to 1e-4 or 1e-3 rad
+            # away meet it within the tolerance, and several candidates can converge to different ones of them.  Two such
+            # solutions closer than 1e-3 rad are one solution.
+            flat = sv[:, -1] <= 1e-10 * sv[:, 0]
+            if _curves is not None:
+                # For spatial twist (v,w), the squared residual velocity is
+                # |v+w x p|² + 2|w|² <= (3+|p|²)(|v|²+|w|²). The FK position
+                # differs from T by at most sqrt(3)*tol. A conservative upper
+                # bound on the norm ratio lets the existing SVD clear all
+                # accepted rows. Ambiguous cases keep the spatial check.
+                bound = 2. + np.linalg.norm(T[:3, 3]) + 2.*self.tol
+                _curves['clear_points'] = sv[:, -1].min() > 1.e-3*bound
+        return np.array(_unique([_wrap(q) for q in Q], res, flat=flat)).reshape(-1, 6)
 
     def ik(self, T, info=None, *, include_near_singular=None):
         """include_near_singular: True or False for this target; None takes the value given at construction."""
         include = self.include_near_singular if include_near_singular is None else include_near_singular
-        return self._solve(np.asarray(T, float), info, self._first_set(True) if self._free else self._kept, include)
+        return self._solve(_target(T), info, self._first_set(True) if self._free else self._kept, include)
 
-    def _solve(self, T, info, k, include=True):
-        """T in meters; k: the set whose 16 x 16 problem is tried (None: the 24 x 24 path at once)"""
-        path = 16; ok = False; th4 = np.zeros(0); self._continuum = False; failed = None
-        if k is not None:                                               # the 16 x 16 problem of one set of retained joints
-            G = self.chain(k, T); R, W = self.equations(G, k); th4, ok = self.roots_q4_16(R)
-            if self._free:
-                if ok: self._learn(k, True)
-                else: failed = k                                        # counted at the end, if the target is regular
-        if not ok:
-            # Its rank test fails: the 24 x 24 path, on the set whose problem is the best conditioned (the first good one in
-            # the order: the sets that qualify, then the others; the set that has just failed stands where it would stand
-            # with that failure counted).
-            path = 24; best = None
-            good = [j for j in _ORDER if (self._qualifies_after_failure(j) if j == failed else self._qualifies(j))]
-            cands = good + [j for j in _ORDER if j not in good] if self._free else [self._kept]
-            for k in cands:
-                G = self.chain(k, T); R, W = self.equations(G, k); th4, ok, cn = self.roots_q4_24c(R)
-                if best is None or cn < best[0]: best = (cn, k)
-                if cn < 1e7: break
-            if best[1] != k:                                            # the best one was not the last one computed
-                k = best[1]; G = self.chain(k, T); R, W = self.equations(G, k); th4, ok, cn = self.roots_q4_24c(R)
+    def ik_with_curves(self, T, *, step=0.06, whole=True, info=None, include_near_singular=None):
+        """Q, curves: the solutions of a target that may have infinitely many.
+
+        Q is an (n, 6) array of the isolated solutions.  For a target without a curve it is what ik(T) returns: the same
+        rows in the same order.  curves is a list with one (m, 6) array for each curve of solutions.  The rows of an
+        array follow the curve, every row is a solution, and neighbouring rows are at most step radians apart (norm of
+        the six angle differences, each taken in (-pi, pi]).  A whole curve is closed: after its last row comes its first
+        one again, which is not repeated.  A solution that lies on a curve is not in Q.
+
+        whole=False keeps only the rows of Q and the stretches of the curves that lie inside the joint limits.
+        info receives regular, path, inside, margin, near_singular, near_singular_mask and filtered_near_singular for the
+        rows of Q, as in ik, and closed: for each array, whether it is a whole closed curve.
+        include_near_singular=False leaves the near-singular rows of Q out; the curves are not changed.
+
+        The search for the curves is numerical.  A curve is returned when the target is degenerate to rounding (about
+        1e-13), and it is not guaranteed that every curve is found.  This implementation follows each curve step by step.
+        """
+        if __package__:
+            from ._curve_numpy import solve
+            from ._curves import TRACE_STEP, finish, validate
+        else:  # used directly from a source checkout
+            from _curve_numpy import solve
+            from _curves import TRACE_STEP, finish, validate
+        T, step = validate(T, step)
+        points, curves, undecided, regular, path = solve(self, T, step * TRACE_STEP)
+        return finish(self, T, points, curves, undecided, step, whole, info, include_near_singular, regular, path,
+                      self.limits, self._order)
+
+    def _set16(self, T, k, _curves=None):
+        """The 16 x 16 problem of the set k of retained joints alone.  None if it fails the rank test.  Otherwise a
+        dictionary: S, the solutions (refined, free of duplicates, in no fixed order); certified, whether every root
+        of the hidden angle that counts as real has given a solution (step 7); continuum, the flag of a degenerate
+        target; and k, R, th4 for info."""
+        G = self.chain(k, T); R, W = self.equations(G, k); th4, ok, nreal = self.roots_q4_16(R)
+        if not ok: return None
+        self._continuum = False
+        if _curves is not None:
+            _curves.update(k=k, G=G, W=W, R=R, regular_pencil=True, kernels=[], clear_points=False)
         cand = []
         for t4 in th4:
-            cand += [q for (t3, t5) in self.read_q3q5(R, t4) for q in self.complete(G, W, t3, t4, t5)]
-        S = np.zeros((0, 6)); inside = 0; margin = np.zeros(0)
+            pairs = self.read_q3q5(R, t4) if _curves is None else self.read_q3q5(R, t4, _kernels=_curves['kernels'])
+            cand += [q for (t3, t5) in pairs for q in self.complete(G, W, t3, t4, t5)]
+        S = np.zeros((0, 6))
         if cand:
             Q = np.empty((len(cand), 6)); Q[:, list(range(k, 6)) + list(range(k))] = np.array(cand)  # back to the original numbering
-            S = self.refine(Q, T)
-            S, inside, margin = self._order(S)                           # a fixed order, whichever set has solved the target
-        # The failure of the 16 x 16 try is counted only now, and only if the target is reported as regular: a degenerate
-        # target (a continuum of solutions, a solution with a singular Jacobian) says nothing about the set that was tried.
-        if failed is not None and ok and not self._continuum: self._learn(failed, False)
+            S = self.refine(Q, T) if _curves is None else self.refine(Q, T, _curves=_curves)
+        return dict(k=k, R=R, th4=th4, S=S, certified=len(S) == nreal, continuum=self._continuum)
+
+    def _set24(self, T, k, _curves=None):
+        """The 24 x 24 problem of the set k alone: a dictionary as that of _set16, with ok (the problem passes its test)
+        in place of certified.  The roots of this problem include some that belong to no solution, so it cannot be
+        certified by a count."""
+        G = self.chain(k, T); R, W = self.equations(G, k); th4, ok, _ = self.roots_q4_24c(R)
+        self._continuum = False
+        if _curves is not None:
+            _curves.update(k=k, G=G, W=W, R=R, regular_pencil=ok, kernels=[], clear_points=False)
+        cand = []
+        for t4 in th4:
+            pairs = self.read_q3q5(R, t4) if _curves is None else self.read_q3q5(R, t4, _kernels=_curves['kernels'])
+            cand += [q for (t3, t5) in pairs for q in self.complete(G, W, t3, t4, t5)]
+        S = np.zeros((0, 6))
+        if cand:
+            Q = np.empty((len(cand), 6)); Q[:, list(range(k, 6)) + list(range(k))] = np.array(cand)
+            S = self.refine(Q, T) if _curves is None else self.refine(Q, T, _curves=_curves)
+        return dict(k=k, R=R, th4=th4, S=S, ok=ok, continuum=self._continuum)
+
+    def _merge(self, S, more, T):
+        """S with the rows of more that it does not have, and whether a row was added.  A row is new if no row of S
+        lies within 1e-5 rad of it, or within 1e-3 rad when the pose is weakly determined at the row (sixth singular
+        value of the Jacobian below 1e-4 of the first): such a row is accurate to less than 1e-5 rad."""
+        added = False
+        for q in more:
+            if len(S):
+                d = np.linalg.norm(_wrap(S - q), axis=1).min()
+                if d <= 1e-5: continue
+                if d <= 1e-3:
+                    sv = np.linalg.svd(_res_jac_batch(q[None], self._Fu, self._Bu, self._unit(T))[1][0], compute_uv=False)
+                    if sv[-1] <= 1e-4 * sv[0]: continue
+            S = np.vstack([S, q]); added = True
+        return S, added
+
+    def _best24(self, T, k, failed):
+        """The set whose 24 x 24 problem the fallback uses: the first one in the order whose problem is well conditioned,
+        else the best conditioned one.  The order: the sets that qualify, then the others; the set k, if its 16 x 16
+        problem has just failed, stands where it would stand with that failure counted.  With kept=k: that set."""
+        if not self._free: return self._kept
+        good = [j for j in _ORDER if (self._qualifies_after_failure(j) if failed and j == k else self._qualifies(j))]
+        best = None
+        for kk in good + [j for j in _ORDER if j not in good]:
+            cn = self.roots_q4_24c(self.equations(self.chain(kk, T), kk)[0])[2]
+            if best is None or cn < best[0]: best = (cn, kk)
+            if cn < 1e7: break
+        return best[1]
+
+    def _solve(self, T, info, k, include=True, *, _curves=None, _others=True):
+        """T: the target; k: the set whose 16 x 16 problem is tried first (None: no set is given).  _others=False: no
+        other set is tried (settle).  _curves: the curve search observes one problem of the solve, the 16 x 16 problem of
+        the given set, or the 24 x 24 problem of the fallback if the given set fails the rank test."""
+        self._continuum = False; free = self._free and _others
+        first = cert = None; pool = np.zeros((0, 6)); failed = False; solved = 0
+        good = [j for j in _ORDER if j != k and self._qualifies(j)]
+        rest = good + [j for j in _ORDER if j != k and j not in good]
+        # Step 7.  The sets are tried in their order, the given one first, until one is certified.
+        for j in ([k] if k is not None else []) + (rest if free else []):
+            r = self._set16(T, j, _curves if j == k else None)
+            if r is None:
+                if j == k: failed = True
+                continue
+            solved += 1
+            if first is None: first = r
+            if r['certified']: cert = r; break
+            pool, _ = self._merge(pool, r['S'], T)
+        unsolved = failed or k is None                                  # the given set has not been solved
+        if cert is not None:
+            # A row that an earlier set has found and the certified set has not is kept, and the target is then not
+            # reported as regular.
+            S, disagree = self._merge(cert['S'], pool, T)
+            kk, R, th4, path = cert['k'], cert['R'], cert['th4'], 16
+            continuum = cert['continuum']; regular = not continuum and not disagree
+            if _curves is not None and free and unsolved:
+                self._set24(T, self._best24(T, k, failed), _curves); solved += 1     # observed only: its solutions are not used
+        elif free:
+            # No set is certified, and the target is not reported as regular.  If the given set fails the rank test, the
+            # 24 x 24 problem that the fallback chooses is solved too.  If no 16 x 16 problem passes the rank test, so
+            # are the 24 x 24 problems of the five other sets.  All solutions are returned together.
+            path = 16
+            if unsolved:
+                r = self._set24(T, self._best24(T, k, failed), _curves); solved += 1
+                pool, _ = self._merge(pool, r['S'], T)
+                if first is None:
+                    path, first = 24, r
+                    for j in ([k] if k is not None else []) + rest:
+                        if j != r['k']: pool, _ = self._merge(pool, self._set24(T, j)['S'], T); solved += 1
+            S, kk, R, th4, regular, continuum = pool, first['k'], first['R'], first['th4'], False, first['continuum']
+        elif first is not None:
+            # One set only may be used (kept=k, or settle), and it is not certified.
+            S, kk, R, th4, path, regular, continuum = pool, first['k'], first['R'], first['th4'], 16, False, first['continuum']
+        else:
+            # One set only may be used, and its 16 x 16 problem fails the rank test: the 24 x 24 path.
+            r = self._set24(T, self._best24(T, k, failed), _curves); solved += 1
+            S, kk, R, th4, path, continuum = r['S'], r['k'], r['R'], r['th4'], 24, r['continuum']
+            regular = r['ok'] and not continuum
+        self._continuum = continuum
+        if _curves is not None and solved > 1:
+            _curves['clear_points'] = False                             # the rows are not those of the observed problem alone
+        # What the target says about the sets is counted only when it is clear: a pass for the set that is certified, a
+        # failure for the given set if another one is certified (or, when no other set may be tried, if the target is
+        # regular by the 24 x 24 path).  A degenerate target says nothing about the set that was tried.
+        if self._free:
+            if cert is not None:
+                self._learn(cert['k'], True)
+                if k is not None and cert['k'] != k: self._learn(k, False)
+            elif not free and k is not None and not self._continuum and (path == 16 or regular): self._learn(k, False)
+        inside = 0; margin = np.zeros(0)
+        if len(S): S, inside, margin = self._order(S)                    # a fixed order, whichever set has solved the target
         if not include or info is not None:
-            mask = _near_singular_mask(S, self.Fs, self.B)
+            if _curves is not None and _curves['clear_points']:
+                mask = np.zeros(len(S), dtype=bool)
+            else:
+                mask = _near_singular_mask(S, self._Fu, self._Bu)
             near = bool(mask.any())
             filtered = 0
             if near and not include:
@@ -691,7 +1016,7 @@ class UfcaIK:
                 inside = int((margin >= 0).sum())
                 mask = np.zeros(len(S), dtype=bool)
         if info is not None:
-            info.update(regular=ok and not self._continuum, rows=len(R), roots_q4=len(th4), path=path, kept=k,
+            info.update(regular=bool(regular), rows=len(R), roots_q4=len(th4), path=path, kept=kk,
                         inside=inside, margin=margin, near_singular=near, near_singular_mask=mask,
                         filtered_near_singular=filtered)
         return S

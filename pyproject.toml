@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ufca-ik"
-version = "0.3.0"
+version = "0.5.0"
 description = "All inverse kinematics solutions of any 6R manipulator: unified, fast, and complete algebraic inverse kinematics"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -33,7 +33,7 @@ packages = ["ufca_ik"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-ufca_ik = ["cpp/*.cpp", "robots/*.urdf"]
+ufca_ik = ["cpp/*.cpp", "cpp/*.h", "robots/*.urdf"]
 
 # Wheels with the compiled C++ core, built by .github/workflows/wheels.yml. The library does not depend on the Python
 # version, so it is built with one Python, and setup.py tags the wheel py3-none-<platform>.
@@ -41,7 +41,7 @@ ufca_ik = ["cpp/*.cpp", "robots/*.urdf"]
 build = "cp312-*"
 skip = "*-musllinux_*"
 test-requires = ["numpy"]
-test-command = "python {project}/benchmark/evaluate.py {project}/benchmark/set_B2.zip --cpp --check"
+test-command = "python {project}/benchmark/evaluate.py {project}/benchmark/set_B2.zip --cpp --check && python {project}/benchmark/check_curves.py --cpp"
 
 [tool.cibuildwheel.environment]
 UFCA_IK_REQUIRE_LIB = "1"

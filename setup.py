@@ -1,6 +1,6 @@
 """Build script of the package ufca-ik.  The metadata of the package is in pyproject.toml.
 
-This file adds the compiled C++ core to the wheel.  The single source file ufca_ik/cpp/ufca_ik.cpp is compiled into a
+This file adds the compiled C++ core to the wheel.  The source ufca_ik/cpp/ufca_ik.cpp with its curve headers is compiled into a
 shared library, which ufca_ik_c.py loads with ctypes.  The library does not use the Python C API, so one wheel per
 platform serves every Python version (tag py3-none-<platform>).  The compiler flags are portable (-O3 without
 -march=native), so the wheel runs on every processor of its platform.

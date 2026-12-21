@@ -9,27 +9,37 @@
 //   const far = ik.ik(T, null, { includeNearSingular: false });
 //
 // Lengths must be in meters and angles in radians. A sum of the six link offset lengths above 50 m is rejected.
+// The computation is made with all lengths divided by the size of the arm, the sum of the lengths of its six link offsets,
+// so that no test depends on the unit of length or on the size of the arm.
 // Two joint vectors closer than 1e-5 rad (norm of the six joint differences) are one
-// solution and are returned once.
+// solution and are returned once.  Two solutions at which the Jacobian is singular (sixth singular value below about
+// 1e-10 of the first) are one solution when they are closer than 1e-3 rad: around such a solution the pose is flat,
+// and postures up to that distance meet it.
+// The target: a rotation part that differs from a rotation matrix by rounding (a pose read from a file, a float32 matrix)
+// is replaced by the nearest rotation matrix, and the solutions reach that target.  A target that is not a rigid
+// transform is rejected with a RangeError.
 //
 // Outline
 //   0. The loop-closure equation can be written starting from any joint.  Starting at joint k + 1 gives a chain
 //      G1 .. G6 of the same form whose joints 3, 4, 5 are the RETAINED joints (original joints k+3, k+4, k+5,
-//      cyclically).  Per target the 16 x 16 problem of one set is tried; which one is decided from the passes and
-//      failures that the solves have counted (nothing is tested at construction).
+//      cyclically).  Per target the 16 x 16 problem of one set is tried first; which one is decided from the passes
+//      and failures that the solves have counted (nothing is tested at construction).
 //   1. Two arrangements of the loop-closure equation retain the same joints.  Each gives 14 quantities whose
 //      right-hand side is linear in 8 products of sines and cosines; removing them leaves 6 equations per
 //      arrangement, 8 independent ones together, each of degree one in (1, cos, sin) of q3, q4 and q5.
 //      All coefficients are obtained from values of the forward kinematics at three equally spaced angles per joint.
-//   2. q4, the MIDDLE retained angle: eight combinations of the equations times the four multipliers
-//      {cos, sin}(q3/2) x {cos, sin}(q5/2) give M(q4), 32 x 16.  Projected on the left null space of M(q*),
-//      the values of q4 are the real eigenvalues of a real 16 x 16 matrix.
+//   2. q4, the MIDDLE retained angle: eight orthonormal combinations of the equations (a basis of their span) times the
+//      four multipliers {cos, sin}(q3/2) x {cos, sin}(q5/2) give M(q4), 32 x 16.  Projected on the left null space of
+//      M(q*), the values of q4 are the real eigenvalues of a real 16 x 16 pencil (R', P): those of the matrix P^-1 R' when
+//      the condition number of P is at most 1e6; above that the entries of P^-1 R' are large and its eigenvalues are
+//      inaccurate, and the QZ algorithm takes them from R' and P without an inverse.
 //   3. With q4 fixed the equations are a LINEAR system in the 8 products of (1, cos q3, sin q3) x (1, cos q5, sin q5):
 //      its null vector gives q3 and q5 (a 6 x 6 eigenvalue problem when several solutions share q4).
 //   4. q1, q2, q6 in closed form, then Newton steps and a final check of the pose: a returned solution is always
 //      correct, which allows the tests that select the candidates to be permissive.
-//   5. If that set is not regular for a target, two multipliers and a 24 x 24 eigenvalue problem are used, for the set
-//      whose problem is well conditioned.
+//   5. Rank test.  A set whose 16 x 16 problem does not pass the test for a target is left out for that target.  The
+//      fallback uses two multipliers and a 24 x 24 eigenvalue problem, for the set whose problem is well conditioned.
+//      It is solved if the set tried first does not pass the test and no other set is certified (step 7).
 //   6. The solutions are returned in a fixed order.  Without joint limits: by the first joint angle, then the second, ...
 //      With joint limits (read from a URDF text, or the option limits: [[lower, upper] or null, ...] in radians): every
 //      angle of a joint with a limit is given in the turn nearest to the middle of its range, and the solutions are
@@ -38,8 +48,22 @@
 //      and info.margin holds the margin of each returned solution (negative outside the limits, Infinity without limits).
 //      The option limits: false sets the limits of a URDF text aside.  A joint whose range is wider than a whole turn has
 //      two angles inside its range for one posture, 2 pi apart: the one nearer to the middle of the range is given.
-//      info.regular is false when no problem is regular, when an angle is not determined at a root, or when the
-//      Jacobian is singular at a returned solution (a multiple solution or a point of a continuum).
+//      info.regular is true only if a set is certified for the target (step 7), no angle is left undetermined at a
+//      root, and the Jacobian is not singular at a returned solution (a multiple solution or a point of a continuum).
+//   7. Certificate.  Every root of the 16 x 16 problem belongs to one solution, so a set of retained joints is certified
+//      for a target if the number of its roots that count as real, with multiplicity, equals the number of solutions it
+//      returns: every such root has then given its solution.  A solution can be lost when several solutions share the
+//      hidden angle or nearly do, because the two other retained angles are then read at an inaccurate multiple root.
+//      Another set has another hidden joint, which separates these solutions.  The sets are therefore tried in their
+//      order until one is certified, and its solutions are returned.  This is the first set for nearly all targets of
+//      an ordinary arm.  A set is not certified either if a complex root lies so close to the real axis that it may be a
+//      real one within the accuracy of the problem: two nearly equal real roots can be computed as a complex pair, and
+//      the count would then hold with both solutions missing.  The distance allowed for is the error of a double root,
+//      4 sqrt(eps c) by the QZ algorithm and 4 c sqrt(eps) otherwise, c being the condition number of P.
+//      If no set is certified, the solutions of all sets that pass the rank test are returned
+//      together, with those of the fallback if the set tried first fails the rank test, and with those of the 24 x 24
+//      problems of all six sets if none passes it.  A pass is counted for the set that is certified, and a failure for
+//      the set tried first if another one is certified.
 //      Near-singular rows are kept by default. Set includeNearSingular to false to remove them after sorting.
 //      info.nearSingular describes the unfiltered set, info.filteredNearSingular counts the removed rows,
 //      and info.nearSingularMask flags each returned row. Filtering leaves regular and the learned counts unchanged.
@@ -69,7 +93,7 @@ const PS = Float64Array.of(0, 1, 0, 0, 0, -0.5, 0, 0.5, 0.5, 0, -0.5, 0);  // (1
 
 // fixed generic matrices for the combinations of rows, and the angles of the three targets on which the sets of
 // retained joints are tested (xorshift, the same numbers as in cpp/ufca_ik.cpp)
-const GEN = f64(35 * MAXR), SELQ = f64(18);
+const GEN = f64(27 * MAXR), SELQ = f64(18);
 {
   let st = 88172645463325252n;
   const rnd = () => {
@@ -77,9 +101,10 @@ const GEN = f64(35 * MAXR), SELQ = f64(18);
     return Number(st >> 11n) / 9007199254740992 * 2 - 1;
   };
   for (let i = 0; i < GEN.length; i++) GEN[i] = rnd();
+  for (let i = 0; i < 8 * MAXR; i++) rnd();                           // numbers that are not used: the angles keep their values
   for (let i = 0; i < 18; i++) SELQ[i] = PI * rnd();
 }
-const GM = GEN.subarray(0, 24 * MAXR), G3 = GEN.subarray(24 * MAXR, 27 * MAXR), G8 = GEN.subarray(27 * MAXR);
+const GM = GEN.subarray(0, 24 * MAXR), G3 = GEN.subarray(24 * MAXR, 27 * MAXR);
 
 // ---------------------------------------------------------------- 4x4 helpers (Float64Array(16), row-major)
 const _t = f64(16);
@@ -315,7 +340,143 @@ function eig3(S, w, V) {
 }
 
 // state of the last call: flags that the routines below report besides their return value
-const st = { regular: false, cond: 0, sure: false, cont: false, jcond: 0 };
+// The eigenvalues of the real pencil A - lambda B of order n <= 16 by the QZ algorithm (Moler and Stewart), which transforms A
+// and B by orthogonal matrices only and never forms B^-1 A:  lambda_i = (ar[i] + i ai[i]) / be[i].  A and B (row-major) are
+// destroyed.  False if the iteration does not converge.  B must not be singular to working precision.
+const _qx = f64(16), _qv = f64(16), _qr = f64(3), _qw = f64(3);
+function reflect(x, m, v) {                // v and beta of the reflection I - beta v v^T that maps x (m entries) to a multiple
+  let s = 0;                               // of the first unit vector; beta = 0 if x = 0
+  for (let i = 0; i < m; i++) s += x[i] * x[i];
+  s = Math.sqrt(s);
+  if (s === 0) return 0;
+  for (let i = 0; i < m; i++) v[i] = x[i];
+  v[0] += x[0] >= 0 ? s : -s;
+  let vv = 0;
+  for (let i = 0; i < m; i++) vv += v[i] * v[i];
+  return 2 / vv;
+}
+function qzEigvals(A, B, n, ar, ai, be) {
+  const x = _qx, v = _qv, xr = _qr, vr = _qw;
+  for (let k = 0; k < n - 1; k++) {                                   // B to upper triangular form
+    for (let i = k; i < n; i++) x[i - k] = B[i * n + k];
+    const beta = reflect(x, n - k, v);
+    if (beta !== 0) {
+      for (let j = k; j < n; j++) { let d = 0; for (let i = k; i < n; i++) d += v[i - k] * B[i * n + j]; d *= beta; for (let i = k; i < n; i++) B[i * n + j] -= d * v[i - k]; }
+      for (let j = 0; j < n; j++) { let d = 0; for (let i = k; i < n; i++) d += v[i - k] * A[i * n + j]; d *= beta; for (let i = k; i < n; i++) A[i * n + j] -= d * v[i - k]; }
+    }
+    for (let i = k + 1; i < n; i++) B[i * n + k] = 0;
+  }
+  for (let k = 0; k < n - 2; k++) for (let l = n - 1; l > k + 1; l--) { // A to upper Hessenberg form, B stays triangular
+    let p = A[(l - 1) * n + k], q = A[l * n + k];
+    if (q !== 0) {                                                    // rows l-1, l: A[l, k] becomes zero
+      const r = Math.hypot(p, q), c = p / r, sn = q / r;
+      for (let j = k; j < n; j++) { const u = A[(l - 1) * n + j], w = A[l * n + j]; A[(l - 1) * n + j] = c * u + sn * w; A[l * n + j] = c * w - sn * u; }
+      for (let j = l - 1; j < n; j++) { const u = B[(l - 1) * n + j], w = B[l * n + j]; B[(l - 1) * n + j] = c * u + sn * w; B[l * n + j] = c * w - sn * u; }
+      A[l * n + k] = 0;
+    }
+    p = B[l * n + l]; q = B[l * n + l - 1];
+    if (q !== 0) {                                                    // columns l-1, l: B[l, l-1] becomes zero
+      const r = Math.hypot(p, q), c = p / r, sn = q / r;
+      for (let i = 0; i <= l; i++) { const u = B[i * n + l - 1], w = B[i * n + l]; B[i * n + l - 1] = c * u - sn * w; B[i * n + l] = sn * u + c * w; }
+      for (let i = 0; i < n; i++) { const u = A[i * n + l - 1], w = A[i * n + l]; A[i * n + l - 1] = c * u - sn * w; A[i * n + l] = sn * u + c * w; }
+      B[l * n + l - 1] = 0;
+    }
+  }
+  // QZ steps with two shifts on the active block [l, en]: only that block is updated, which is enough for the eigenvalues
+  let epsa = 0, epsb = 0;
+  for (let i = 0; i < n; i++) {
+    let ra = 0, rb = 0;
+    for (let j = 0; j < n; j++) { ra += Math.abs(A[i * n + j]); rb += Math.abs(B[i * n + j]); }
+    if (ra > epsa) epsa = ra;
+    if (rb > epsb) epsb = rb;
+  }
+  epsa *= Number.EPSILON; epsb *= Number.EPSILON;
+  const safe = b => (Math.abs(b) >= epsb ? b : (b >= 0 ? epsb : -epsb));
+  let en = n - 1, its = 0, total = 0;
+  while (en >= 0) {
+    let l = en;
+    while (l > 0 && Math.abs(A[l * n + l - 1]) > epsa) l--;
+    if (l > 0) A[l * n + l - 1] = 0;
+    if (l >= en - 1) { en = l - 1; its = 0; continue; }               // a block of order 1 or 2 has split off
+    if (total === 30 * n) return false;
+    its++; total++;
+    const b11 = safe(B[l * n + l]), b22 = safe(B[(l + 1) * n + l + 1]), b33 = safe(B[(en - 1) * n + en - 1]), b44 = safe(B[en * n + en]);
+    const a11 = A[l * n + l] / b11, a12 = A[l * n + l + 1] / b22, a21 = A[(l + 1) * n + l] / b11, a22 = A[(l + 1) * n + l + 1] / b22;
+    const a33 = A[(en - 1) * n + en - 1] / b33, a34 = A[(en - 1) * n + en] / b44, a43 = A[en * n + en - 1] / b33, a44 = A[en * n + en] / b44;
+    const b12 = B[l * n + l + 1] / b22, b34 = B[(en - 1) * n + en] / b44;
+    // the shifts are the eigenvalues of the trailing block of order 2 of A B^-1: their sum and their product
+    let ssum = a33 + a44 - a43 * b34, sprod = a33 * a44 - a34 * a43;
+    if (its % 10 === 0) {
+      // exceptional shifts: a pair next to the last diagonal entry, at a distance of the size of the entries below the
+      // diagonal, so that the progress made so far is kept
+      const e = Math.abs(a43) + Math.abs(A[(en - 1) * n + en - 2] / safe(B[(en - 2) * n + en - 2]));
+      ssum = 2 * a44 + 1.5 * e; sprod = a44 * a44 + 1.5 * e * a44 + e * e;
+    }
+    // first column of (A B^-1 - s1)(A B^-1 - s2), divided by a21
+    x[0] = (a11 * a11 - ssum * a11 + sprod) / a21 + a12 - a11 * b12; x[1] = a11 + a22 - a21 * b12 - ssum; x[2] = A[(l + 2) * n + l + 1] / b22;
+    for (let k = l; k < en; k++) {
+      const m = Math.min(3, en - k + 1), c0 = Math.max(k - 1, l), r1 = Math.min(k + 3, en) + 1;   // m rows and columns: 3, and 2 in the last step
+      let beta = reflect(x, m, v);                                    // rows k .. k+m-1: the entries below A[k, k-1] become zero
+      if (beta !== 0) {
+        for (let j = c0; j <= en; j++) { let d = 0; for (let i = 0; i < m; i++) d += v[i] * A[(k + i) * n + j]; d *= beta; for (let i = 0; i < m; i++) A[(k + i) * n + j] -= d * v[i]; }
+        for (let j = k; j <= en; j++) { let d = 0; for (let i = 0; i < m; i++) d += v[i] * B[(k + i) * n + j]; d *= beta; for (let i = 0; i < m; i++) B[(k + i) * n + j] -= d * v[i]; }
+      }
+      if (k > l) for (let i = 1; i < m; i++) A[(k + i) * n + k - 1] = 0;
+      for (let j = m; j > 1; j--) {                                   // columns k .. k+j-1: B[k+j-1, k .. k+j-2] becomes zero
+        for (let i = 0; i < j; i++) xr[i] = B[(k + j - 1) * n + k + j - 1 - i];
+        beta = reflect(xr, j, vr);
+        if (beta !== 0) {
+          for (let i = l; i < r1; i++) { let d = 0; for (let t = 0; t < j; t++) d += A[i * n + k + t] * vr[j - 1 - t]; d *= beta; for (let t = 0; t < j; t++) A[i * n + k + t] -= d * vr[j - 1 - t]; }
+          for (let i = l; i < k + j; i++) { let d = 0; for (let t = 0; t < j; t++) d += B[i * n + k + t] * vr[j - 1 - t]; d *= beta; for (let t = 0; t < j; t++) B[i * n + k + t] -= d * vr[j - 1 - t]; }
+        }
+        for (let t = 0; t < j - 1; t++) B[(k + j - 1) * n + k + t] = 0;
+      }
+      for (let i = 0; i < 3 && k + 1 + i <= en; i++) x[i] = A[(k + 1 + i) * n + k];
+    }
+  }
+  for (let i = 0; i < n;) {                                           // the eigenvalues of the diagonal blocks of order 1 and 2
+    if (i === n - 1 || A[(i + 1) * n + i] === 0) { ar[i] = A[i * n + i]; ai[i] = 0; be[i] = B[i * n + i]; i++; continue; }
+    const p2 = B[i * n + i] * B[(i + 1) * n + i + 1];                 // p2 lambda^2 + p1 lambda + p0 = 0
+    const p1 = -(A[i * n + i] * B[(i + 1) * n + i + 1] + A[(i + 1) * n + i + 1] * B[i * n + i] - A[(i + 1) * n + i] * B[i * n + i + 1]);
+    const p0 = A[i * n + i] * A[(i + 1) * n + i + 1] - A[i * n + i + 1] * A[(i + 1) * n + i];
+    const disc = p1 * p1 - 4 * p2 * p0;
+    if (disc >= 0) {                                                  // two real eigenvalues, q / p2 and p0 / q
+      const q = -0.5 * (p1 + (p1 >= 0 ? Math.sqrt(disc) : -Math.sqrt(disc)));
+      ar[i] = q; be[i] = p2; ai[i] = ai[i + 1] = 0;
+      if (q !== 0) { ar[i + 1] = p0; be[i + 1] = q; } else { ar[i + 1] = 0; be[i + 1] = 1; }
+    } else {
+      ar[i] = ar[i + 1] = -0.5 * p1; ai[i] = 0.5 * Math.sqrt(-disc); ai[i + 1] = -ai[i]; be[i] = be[i + 1] = p2;
+    }
+    i += 2;
+  }
+  return true;
+}
+
+// m orthonormal rows E (m x 27) that span the n rows of R (27 entries each): Gram-Schmidt with the largest remaining row first,
+// each new row orthogonalized twice.  False if the rows of R span fewer than m dimensions.
+const _rbA = f64(MAXR * 27);
+function rowBasis(R, n, E, m) {
+  const A = _rbA;
+  for (let i = 0; i < n * 27; i++) A[i] = R[i];
+  let top = 0;
+  for (let e = 0; e < m; e++) {
+    let piv = 0, big = -1;
+    for (let i = 0; i < n; i++) { let s = 0; for (let j = 0; j < 27; j++) s += A[i * 27 + j] * A[i * 27 + j]; if (s > big) { big = s; piv = i; } }
+    if (e === 0) top = big;
+    if (!(big > 1e-20 * top)) return false;
+    const inv = 1 / Math.sqrt(big), o = e * 27;
+    for (let j = 0; j < 27; j++) E[o + j] = A[piv * 27 + j] * inv;
+    for (let f = 0; f < e; f++) { let d = 0; for (let j = 0; j < 27; j++) d += E[f * 27 + j] * E[o + j]; for (let j = 0; j < 27; j++) E[o + j] -= d * E[f * 27 + j]; }
+    let s = 0;
+    for (let j = 0; j < 27; j++) s += E[o + j] * E[o + j];
+    s = 1 / Math.sqrt(s);
+    for (let j = 0; j < 27; j++) E[o + j] *= s;
+    for (let i = 0; i < n; i++) { let d = 0; for (let j = 0; j < 27; j++) d += A[i * 27 + j] * E[o + j]; for (let j = 0; j < 27; j++) A[i * 27 + j] -= d * E[o + j]; }
+  }
+  return true;
+}
+
+const st = { regular: false, cond: 0, sure: false, cont: false, jcond: 0, flat: false, candidates: 0, nreal: 0, added: false, kept: 0 };
 
 // real angles t with det(K0 + Kc cos t + Ks sin t) = 0, n x n (n <= 12).  t = delta + phi, mu = cot(phi / 2):
 // (K0 + Kc') mu^2 + 2 Ks' mu + (K0 - Kc') = 0  ->  real eigenvalues of the 2n x 2n companion matrix.
@@ -387,8 +548,8 @@ function makeChain(rb, k, T, c) {
   c.k = k;
   for (let i = 0; i < 6; i++) {
     let j = k + i;
-    if (j === 5) { invRigid(T, _c1); mul44(rb.Fs[5], _c1, _c2); mul44(_c2, rb.B, c.gt); invRigid(c.gt, c.gti); c.G[i] = c.gt; c.Gi[i] = c.gti; }
-    else { if (j > 5) j -= 6; c.G[i] = rb.Fs[j]; c.Gi[i] = rb.Fi[j]; }
+    if (j === 5) { invRigid(T, _c1); mul44(rb._Fu[5], _c1, _c2); mul44(_c2, rb._Bu, c.gt); invRigid(c.gt, c.gti); c.G[i] = c.gt; c.Gi[i] = c.gti; }
+    else { if (j > 5) j -= 6; c.G[i] = rb._Fu[j]; c.Gi[i] = rb._Fi[j]; }
   }
 }
 
@@ -482,21 +643,21 @@ function rootsQ4_24(w, th) {
   return sortDistinct(th, mobiusRoots(_S24[0], _S24[1], _S24[2], 12, th));
 }
 
-// Main path: 8 combinations of the equations times the FOUR multipliers {cos, sin}(q3/2) x {cos, sin}(q5/2) are
+// Main path: 8 orthonormal combinations of the equations times the FOUR multipliers {cos, sin}(q3/2) x {cos, sin}(q5/2) are
 // linear in 16 unknowns {C1, S1, C3, S3}(q3) x {C1, S1, C3, S3}(q5):  M(q4) = M0 + Mc cos q4 + Ms sin q4, 32 x 16.
 // Projected on the left null space of M(q*), S(q4) = N*^T M(q4) is 16 x 16 and vanishes at q*:
 //   S = 2 sin(psi) (cos(psi) R' - sin(psi) P),  psi = (q4 - q*) / 2,
-// so the roots are the real eigenvalues tan(psi) of P^-1 R', a 16 x 16 matrix: no root is added by the construction.
+// so the roots are the real eigenvalues tan(psi) of the 16 x 16 pencil (R', P): no root is added by the construction.
+// Returns the number of angles written to th (roots closer than 1e-9 once); st.regular, and st.nreal: the number of eigenvalues
+// that count as real, with multiplicity, or -1 if a complex eigenvalue lies so close to the real band that it may be a real one.
 const _R8 = f64(8 * 27), _M16 = [f64(512), f64(512), f64(512)], _A = f64(512), _C = f64(1024), _P16 = f64(256);
 const _X16 = f64(512), _bX16 = f64(256), _hv = f64(32), _hw = f64(32), _Xq = f64(24);
+const _cP = f64(256), _cR = f64(256), _bP = f64(256), _bR = f64(256), _wb = f64(16);
 function rootsQ4_16(w, th) {
   const n = w.n, R = w.R, R8 = _R8, M0 = _M16[0], M1 = _M16[1], M2 = _M16[2], A = _A, C = _C, P = _P16, X = _X16, bX = _bX16;
   const v = _hv, hw = _hw, Xq = _Xq;
-  for (let e = 0; e < 8; e++) for (let j = 0; j < 27; j++) {
-    let acc = 0;
-    for (let r = 0; r < n; r++) acc += G8[e * MAXR + r] * R[r * 27 + j];
-    R8[e * 27 + j] = acc;
-  }
+  st.nreal = 0;
+  if (!rowBasis(R, n, R8, 8)) { st.regular = false; return 0; }     // 8 orthonormal equations
   for (let b = 0; b < 3; b++) {
     const Mb = _M16[b];
     for (let e = 0; e < 8; e++) {
@@ -553,17 +714,36 @@ function rootsQ4_16(w, th) {
       const sc = C[(16 + i) * 32 + j], ss = C[(16 + i) * 32 + 16 + j];
       P[i * 16 + j] = sc * cs + ss * sn; X[i * 32 + j] = -sc * sn + ss * cs; X[i * 32 + 16 + j] = i === j ? 1 : 0;
     }
+    for (let i = 0; i < 256; i++) _cP[i] = P[i];                      // P and R' are kept: the solve destroys P
+    for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) _cR[i * 16 + j] = X[i * 32 + j];
     const cnd = solveCond(P, 16, X, 16);
-    if (cnd < best) { best = cnd; bts = ts; for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) bX[i * 16 + j] = X[i * 32 + j]; }
+    if (cnd < best) {
+      best = cnd; bts = ts;
+      for (let i = 0; i < 256; i++) { _bP[i] = _cP[i]; _bR[i] = _cR[i]; }
+      for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) bX[i * 16 + j] = X[i * 32 + j];
+    }
     if (cnd < 1e6) break;
   }
   st.regular = best <= 1e7;
   if (!st.regular) return 0;
-  const wr = _wr, wi = _wi;
-  balanc(bX, 16); elmhes(bX, 16);
-  if (!hqr(bX, 16, wr, wi)) { st.regular = false; return 0; }
-  let k = 0;
-  for (let i = 0; i < 16; i++) if (Math.abs(wi[i]) <= ROOT_TOL * (1 + wr[i] * wr[i]) / 2) th[k++] = wrap(bts + 2 * Math.atan(wr[i]));
+  // The eigenvalues tan(psi) = wr / wb (+ i wi / wb).  P^-1 R' has entries of the size of the condition number of P, and its
+  // eigenvalues are found with an error that grows with these entries.  Above 1e6 the eigenvalues are therefore taken from
+  // the pencil (R', P) itself.  slack: the error of a double root, in radians.
+  const wr = _wr, wi = _wi, wb = _wb;
+  const qz = best > 1e6 && qzEigvals(_bR, _bP, 16, wr, wi, wb);
+  if (!qz) {
+    balanc(bX, 16); elmhes(bX, 16);
+    if (!hqr(bX, 16, wr, wi)) { st.regular = false; return 0; }
+    for (let i = 0; i < 16; i++) wb[i] = 1;
+  }
+  const slack = qz ? 4 * Math.sqrt(Number.EPSILON * best) : 4 * best * Math.sqrt(Number.EPSILON);
+  let k = 0, doubt = false;
+  for (let i = 0; i < 16; i++) {
+    const im = 2 * Math.abs(wi[i] * wb[i]) / (wb[i] * wb[i] + wr[i] * wr[i]);   // imaginary part of the angle, to first order
+    if (im <= ROOT_TOL) th[k++] = wrap(bts + 2 * Math.atan2(wr[i], wb[i]));
+    else if (im <= ROOT_TOL + slack) doubt = true;
+  }
+  st.nreal = doubt ? -1 : k;
   return sortDistinct(th, k);
 }
 
@@ -732,12 +912,85 @@ function complete(c, W, t3, t4, t5, Q, cnt) {
 }
 
 // ---------------------------------------------------------------- refinement
-// Newton steps on the 12 pose residuals (Gauss-Newton through the 6 x 6 normal equations); returns the final max
-// residual.  st.jcond: condition number of J^T J at the last step.
-const _pM = f64(16), _pT = f64(16), _wax = f64(18), _org = f64(18), _pr = f64(12), _pJ = f64(72), _pN = f64(36), _pX = f64(42);
+// The Gauss-Newton step: min ||J step - r|| by Householder QR (J, 12 x 6, and r are overwritten).  QR keeps the condition
+// number of J, where the normal equations J^T J would square it.  The upper triangle of J is left holding R.
+function qrStep(J, r, step) {
+  for (let k = 0; k < 6; k++) {
+    let norm2 = 0;
+    for (let i = k; i < 12; i++) norm2 += J[i * 6 + k] * J[i * 6 + k];
+    if (!(norm2 > 1e-28) || !Number.isFinite(norm2)) return false;
+    const beta = J[k * 6 + k] < 0 ? Math.sqrt(norm2) : -Math.sqrt(norm2), v = J[k * 6 + k] - beta, tau = -v / beta;
+    J[k * 6 + k] = beta;
+    for (let i = k + 1; i < 12; i++) J[i * 6 + k] /= v;               // the Householder vector has an implicit leading 1
+    for (let j = k + 1; j < 6; j++) {
+      let t = J[k * 6 + j];
+      for (let i = k + 1; i < 12; i++) t += J[i * 6 + k] * J[i * 6 + j];
+      t *= tau;
+      J[k * 6 + j] -= t;
+      for (let i = k + 1; i < 12; i++) J[i * 6 + j] -= t * J[i * 6 + k];
+    }
+    let t = r[k];
+    for (let i = k + 1; i < 12; i++) t += J[i * 6 + k] * r[i];
+    t *= tau;
+    r[k] -= t;
+    for (let i = k + 1; i < 12; i++) r[i] -= t * J[i * 6 + k];
+  }
+  for (let i = 5; i >= 0; i--) {
+    let t = r[i];
+    for (let j = i + 1; j < 6; j++) t -= J[i * 6 + j] * step[j];
+    step[i] = t / J[i * 6 + i];
+    if (!Number.isFinite(step[i])) return false;
+  }
+  return true;
+}
+
+// cond_1(J^T J) from the factor R that qrStep leaves in the upper triangle of J (J^T J = R^T R).  Above 1e14 the Jacobian
+// is singular (a multiple solution or a point of a continuum).  Above 1e20 (sixth singular value below about 1e-10 of the
+// first) the pose is flat around the solution: postures up to 1e-4 or 1e-3 rad away meet it within the tolerance.
+const _qrU = f64(36), _qrS = f64(12);
+function gramCondition(R) {
+  const U = _qrU, a = _qrS;
+  for (let i = 5; i >= 0; i--) {                                      // U = inv(R)
+    U[i * 6 + i] = 1 / R[i * 6 + i];
+    for (let j = i + 1; j < 6; j++) {
+      let z = 0;
+      for (let k = i + 1; k <= j; k++) z += R[i * 6 + k] * U[k * 6 + j];
+      U[i * 6 + j] = -z * U[i * 6 + i];
+    }
+  }
+  a.fill(0);                                                          // column sums of R^T R in a[0..5], of U U^T in a[6..11]
+  for (let i = 0; i < 6; i++) for (let j = i; j < 6; j++) {
+    let v = 0, w = 0;
+    for (let k = 0; k <= i; k++) v += R[k * 6 + i] * R[k * 6 + j];
+    for (let k = j; k < 6; k++) w += U[i * 6 + k] * U[j * 6 + k];
+    a[i] += Math.abs(v); a[6 + i] += Math.abs(w);
+    if (i !== j) { a[j] += Math.abs(v); a[6 + j] += Math.abs(w); }
+  }
+  let ma = 0, mb = 0;
+  for (let i = 0; i < 6; i++) { if (a[i] > ma) ma = a[i]; if (a[6 + i] > mb) mb = a[6 + i]; }
+  const c = ma * mb;
+  return Number.isFinite(c) ? c : 1e300;
+}
+
+// Gauss-Newton steps on the 12 pose residuals; returns the final max residual.  st.jcond: cond_1(J^T J) at the result
+// (0 if the pose is not met), st.flat: the pose is flat around the result (see gramCondition).  The pose is weakly
+// determined at the result when st.jcond is above 1e8, which is a sixth singular value below about 1e-4 of the first.
+const _pM = f64(16), _pT = f64(16), _wax = f64(18), _org = f64(18), _pr = f64(12), _pJ = f64(72), _pS = f64(6);
+function poseJacobian(M, wax, org, J) {                                // of the 12 residuals at the posture of M, wax, org
+  for (let k = 0; k < 6; k++) {
+    const w0 = wax[k * 3], w1 = wax[k * 3 + 1], w2 = wax[k * 3 + 2];
+    const d0 = M[3] - org[k * 3], d1 = M[7] - org[k * 3 + 1], d2 = M[11] - org[k * 3 + 2];
+    J[k] = w1 * d2 - w2 * d1; J[6 + k] = w2 * d0 - w0 * d2; J[12 + k] = w0 * d1 - w1 * d0;
+    for (let j = 0; j < 3; j++) {                                     // column j of [w]x R
+      const c0 = M[j], c1 = M[4 + j], c2 = M[8 + j];
+      J[(3 + j) * 6 + k] = w1 * c2 - w2 * c1; J[(6 + j) * 6 + k] = w2 * c0 - w0 * c2; J[(9 + j) * 6 + k] = w0 * c1 - w1 * c0;
+    }
+  }
+}
 function polish(rb, T, q) {
-  const M = _pM, tmp = _pT, wax = _wax, org = _org, r = _pr, J = _pJ, N = _pN, X = _pX, B = rb.B, Fs = rb.Fs;
+  const M = _pM, tmp = _pT, wax = _wax, org = _org, r = _pr, J = _pJ, step = _pS, B = rb._Bu, Fs = rb._Fu;
   let res = 1e300;
+  st.jcond = 0; st.flat = false;
   for (let it = 0; it < 31; it++) {                                   // 7 steps; more only while the pose is not yet met
     for (let i = 0; i < 16; i++) M[i] = B[i];
     for (let j = 0; j < 6; j++) {
@@ -752,30 +1005,21 @@ function polish(rb, T, q) {
     for (let i = 0; i < 12; i++) res = Math.max(res, Math.abs(r[i]));
     if (res !== res) return 1e300;                                    // not a number: reject the candidate
     if ((res < 2e-15 && it > 0) || (it >= 6 && res < 1e-12) || it === 30) break;
-    for (let k = 0; k < 6; k++) {
-      const w0 = wax[k * 3], w1 = wax[k * 3 + 1], w2 = wax[k * 3 + 2];
-      const d0 = M[3] - org[k * 3], d1 = M[7] - org[k * 3 + 1], d2 = M[11] - org[k * 3 + 2];
-      J[k] = w1 * d2 - w2 * d1; J[6 + k] = w2 * d0 - w0 * d2; J[12 + k] = w0 * d1 - w1 * d0;
-      for (let j = 0; j < 3; j++) {                                   // column j of [w]x R
-        const c0 = M[j], c1 = M[4 + j], c2 = M[8 + j];
-        J[(3 + j) * 6 + k] = w1 * c2 - w2 * c1; J[(6 + j) * 6 + k] = w2 * c0 - w0 * c2; J[(9 + j) * 6 + k] = w0 * c1 - w1 * c0;
-      }
-    }
-    for (let a = 0; a < 6; a++) {                                     // right-hand sides: the gradient and the identity
-      let s = 0;
-      for (let i = 0; i < 12; i++) s += J[i * 6 + a] * r[i];
-      X[a * 7] = s;
-      for (let b = 0; b < 6; b++) {
-        let t = 0;
-        for (let i = 0; i < 12; i++) t += J[i * 6 + a] * J[i * 6 + b];
-        N[a * 6 + b] = t; X[a * 7 + 1 + b] = a === b ? 1 : 0;
-      }
-    }
-    st.jcond = solveCond(N, 6, X, 1);
-    if (st.jcond >= 1e300) break;
+    poseJacobian(M, wax, org, J);
+    if (!qrStep(J, r, step)) { st.jcond = 1e300; return res; }        // the Jacobian is singular at this iterate
     let mx = 0;
-    for (let a = 0; a < 6; a++) { q[a] -= X[a * 7]; const v = Math.abs(X[a * 7]); if (v > mx) mx = v; }
+    for (let a = 0; a < 6; a++) { q[a] -= step[a]; const v = Math.abs(step[a]); if (v > mx) mx = v; }
     if (mx < 1e-15) it = 29;
+  }
+  if (res < rb.tol) {
+    let c = gramCondition(J);
+    if (c > 1e8) {
+      // The factor R in J belongs to the iterate before the last step.  Close to a singular solution the smallest singular
+      // value changes much over that step, so the Jacobian is taken again at the result.
+      poseJacobian(M, wax, org, J); r.fill(0);
+      c = qrStep(J, r, step) ? gramCondition(J) : 1e300;
+    }
+    st.jcond = c; st.flat = c > 1e20;
   }
   return res;
 }
@@ -783,13 +1027,18 @@ function polish(rb, T, q) {
 // ---------------------------------------------------------------- all solutions for one target
 const _th4 = f64(24), _t3 = f64(MAXSOL + 1), _t5 = f64(MAXSOL + 1), _cand = f64(MAXC * 6), _q = f64(6);
 const _rs = f64(MAXOUT);                                               // pose residual of each solution kept
-const _fb = new Int32Array(6), _settleMargins = f64(MAXOUT);
+const _fl = new Uint8Array(MAXOUT);                                    // whether the pose is flat around it
+const _wf = new Uint8Array(MAXOUT), _wf2 = new Uint8Array(MAXOUT);     // whether the pose is weakly determined at it
+const _set = f64(MAXOUT * 6);                                          // solutions of one set of retained joints
+const _pool = f64(MAXOUT * 6), _pw = new Uint8Array(MAXOUT);           // solutions of the sets tried before the certified one
+const _fb = new Int32Array(6), _order = new Int32Array(6), _settleMargins = f64(MAXOUT);
 // A set of retained joints qualifies unless its 16 x 16 problem has failed twice or more and in more than one eighth of its
 // counted tries.  A set that was never tried qualifies.
 function qualifies(rb, k) { const f = rb.nf[k], n = f + rb.np[k]; return !(f >= 2 && f * 8 > n); }
 // The set whose 16 x 16 problem is tried: the first one in KORDER that qualifies.  If none does: the one with the smallest share
-// of failures, provided that share is below one half; otherwise none (-1), and the 24 x 24 problem is used at once.  In the
-// case that no set qualifies the counts are cleared now and then (solving), so that the sets are looked at again.
+// of failures, provided that share is below one half; otherwise none (-1): no set is preferred, and all six are tried in
+// their order.  In the case that no set qualifies the counts are cleared now and then (solving), so that the sets are looked
+// at again.
 function firstSet(rb, solving) {
   let best = -1, share = 0.5;
   for (let i = 0; i < 6; i++) {
@@ -813,35 +1062,12 @@ function qualifiesAfterFailure(rb, k) {
   return !(b >= 2 && b * 8 > a + b);
 }
 function roundEven(x) { const r = Math.round(x); return Math.abs(x - Math.trunc(x)) === 0.5 && r % 2 !== 0 ? r - 1 : r; }   // as nearbyint
-// force16: -2 = the set is chosen from the counts; otherwise this set is tried (-1: none).
-// A failure of the 16 x 16 try is counted only if the solve ends with the target reported as regular (since version
-// 0.2.2): a degenerate target, one with a continuum of solutions for example, says nothing about the set that was tried.
-function solve(rb, T, Qout, force16 = -2) {                           // T: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
-  const th4 = _th4, t3 = _t3, t5 = _t5, cand = _cand, q = _q, rs = _rs, fb = _fb;
-  let regular = false, n4 = 0, kk = 0, failed16 = -1;
-  wk.path = 16; wk.n = 0;
-  const k16 = force16 >= -1 ? force16 : firstSet(rb, true);
-  if (k16 >= 0) {                                                     // the 16 x 16 problem of one set of retained joints
-    kk = k16; makeChain(rb, kk, T, ch); equations(rb, ch, wk); n4 = rootsQ4_16(wk, th4); regular = st.regular;
-    if (regular) learn(rb, kk, true); else failed16 = kk;             // a failure is counted at the end, if the target is regular
-  }
-  if (!regular) {                                                     // it is not regular: the 24 x 24 problem, on the set whose problem
-    let nf = 0;                                                       // is the best conditioned (the first good one in the order: the
-    for (let pass = 0; pass < 2; pass++)                              // sets that qualify, then the others; the set that has just failed
-      for (let i = 0; i < 6; i++) {                                   // stands where it would stand with that failure counted)
-        const k = KORDER[i];
-        if ((k === failed16 ? qualifiesAfterFailure(rb, k) : qualifies(rb, k)) === (pass === 0)) fb[nf++] = k;
-      }
-    let bestc = Infinity, bi = 0, lasti = 0;
-    for (let i = 0; i < nf; i++) {
-      kk = fb[i]; makeChain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = rootsQ4_24(wk, th4); regular = st.regular; lasti = i;
-      if (st.cond < bestc) { bestc = st.cond; bi = i; }
-      if (st.cond < 1e7) break;
-    }
-    if (bi !== lasti) {                                               // the best one was not the last one computed
-      kk = fb[bi]; makeChain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = rootsQ4_24(wk, th4); regular = st.regular;
-    }
-  }
+// The solutions of the set kk of retained joints from the n4 roots in _th4 (chain and equations in ch and wk): the two other
+// retained angles at each root, the three remaining joints, refinement, check of the pose, and removal of duplicates.
+// Qout receives the solutions in no fixed order, weak whether the pose is weakly determined at each (see polish).  Returns
+// their number; st.candidates is the number of candidates, st.cont tells a singular Jacobian or an undetermined angle.
+function recover(rb, T, kk, n4, Qout, weak) {
+  const th4 = _th4, t3 = _t3, t5 = _t5, cand = _cand, q = _q, rs = _rs;
   let nc = 0, ns = 0;
   st.cont = false;
   for (let i = 0; i < n4; i++) {
@@ -851,21 +1077,148 @@ function solve(rb, T, Qout, force16 = -2) {                           // T: 16 n
   }
   for (let i = 0; i < nc; i++) {
     for (let j = 0; j < 6; j++) q[(kk + j) % 6] = cand[i * 6 + j];    // back to the original numbering of the joints
-    st.jcond = 0;
     const res = polish(rb, T, q);
     if (!(res < rb.tol)) continue;                                    // not converged on the target: no solution
     if (st.jcond > 1e14) st.cont = true;                              // a solution with a singular Jacobian: the target is not regular
+    const flat = st.flat ? 1 : 0, weakly = st.jcond > 1e8 ? 1 : 0;
     for (let j = 0; j < 6; j++) q[j] = wrap(q[j]);
-    let same = -1;                                                    // a solution already kept that is closer than 1e-5 rad
-    for (let s = 0; s < ns && same < 0; s++) {
+    let same = -1;                                                    // a solution already kept that is closer than 1e-5 rad,
+    for (let s = 0; s < ns && same < 0; s++) {                        // or than 1e-3 rad if the pose is flat around both
       let d2 = 0;
       for (let j = 0; j < 6; j++) { const d = wrap(q[j] - Qout[s * 6 + j]); d2 += d * d; }
-      if (d2 < 1e-10) same = s;
+      if (d2 < 1e-10 || (flat && _fl[s] && d2 < 1e-6)) same = s;
     }
     if (same >= 0) {                                                  // the more accurate of the two
-      if (res < rs[same]) { for (let j = 0; j < 6; j++) Qout[same * 6 + j] = q[j]; rs[same] = res; }
-    } else if (ns < MAXOUT) { for (let j = 0; j < 6; j++) Qout[ns * 6 + j] = q[j]; rs[ns] = res; ns++; }
+      if (res < rs[same]) { for (let j = 0; j < 6; j++) Qout[same * 6 + j] = q[j]; rs[same] = res; _fl[same] = flat; weak[same] = weakly; }
+    } else if (ns < MAXOUT) { for (let j = 0; j < 6; j++) Qout[ns * 6 + j] = q[j]; rs[ns] = res; _fl[ns] = flat; weak[ns] = weakly; ns++; }
   }
+  st.candidates = nc;
+  return ns;
+}
+// The rows of Q2 (n2 rows, weak flags w2) that Qout (ns rows, weak flags weak) does not have are appended to Qout.  A row is
+// new if no row lies within 1e-5 rad of it, or within 1e-3 rad when the pose is weakly determined at the row (see polish):
+// such a row is accurate to less than 1e-5 rad.  Returns the new number of rows; st.added tells whether a row was appended.
+function mergeRows(Qout, weak, ns, Q2, w2, n2) {
+  st.added = false;
+  for (let i = 0; i < n2 && ns < MAXOUT; i++) {
+    const radius2 = w2[i] ? 1e-6 : 1e-10;
+    let found = false;
+    for (let s = 0; s < ns && !found; s++) {
+      let d2 = 0;
+      for (let j = 0; j < 6; j++) { const d = wrap(Q2[i * 6 + j] - Qout[s * 6 + j]); d2 += d * d; }
+      found = d2 < radius2;
+    }
+    if (!found) { for (let j = 0; j < 6; j++) Qout[ns * 6 + j] = Q2[i * 6 + j]; weak[ns] = w2[i]; ns++; st.added = true; }
+  }
+  return ns;
+}
+// The 24 x 24 path of a target: the problem of the set that is the best conditioned, which is the first good one in the order:
+// the sets that qualify, then the others.  failed16: the set whose 16 x 16 try has just failed for this target and is not
+// counted (-1: none); it stands in the order where it would stand with that failure counted.  Returns the number of roots, which
+// are in _th4; ch and wk are those of the set used, st.kept is that set, and st.regular is false if the problems of all six
+// sets fail.
+function fallback24(rb, T, failed16) {
+  const th4 = _th4, fb = _fb;
+  let nf = 0, n4 = 0, kk = 0, reg = false;
+  for (let pass = 0; pass < 2; pass++)
+    for (let i = 0; i < 6; i++) {
+      const k = KORDER[i];
+      if ((k === failed16 ? qualifiesAfterFailure(rb, k) : qualifies(rb, k)) === (pass === 0)) fb[nf++] = k;
+    }
+  let bestc = Infinity, bi = 0, lasti = 0;
+  for (let i = 0; i < nf; i++) {
+    kk = fb[i]; makeChain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = rootsQ4_24(wk, th4); reg = st.regular; lasti = i;
+    if (st.cond < bestc) { bestc = st.cond; bi = i; }
+    if (st.cond < 1e7) break;
+  }
+  if (bi !== lasti) {                                                 // the best one was not the last one computed
+    kk = fb[bi]; makeChain(rb, kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = rootsQ4_24(wk, th4); reg = st.regular;
+  }
+  st.kept = kk; st.regular = reg;
+  return n4;
+}
+// force16: -2 = the set is chosen from the counts; otherwise this set is tried (-1: none), and no other one.
+//
+// Certificate.  Every root of the 16 x 16 problem belongs to one solution, so a set of retained joints is certified for a
+// target if the number of its roots that count as real, with multiplicity, equals the number of solutions it returns: every
+// such root has then given its solution.  A solution can be lost when several solutions share the hidden angle or nearly do,
+// because the two other retained angles are then read at an inaccurate multiple root.  Another set has another hidden joint,
+// which separates these solutions.  The sets are therefore tried in their order, the given one first, until one is
+// certified, and its solutions are returned.  The target is reported as regular only if a set is certified.  If none is, the
+// solutions of all sets that pass the rank test are returned together, with those of the 24 x 24 problem of the fallback if
+// the given set fails the rank test, and with those of the 24 x 24 problems of all six sets if none passes it.
+function solve(rb, T, Qout, force16 = -2) {                           // T: 16 numbers; Qout: MAXOUT x 6; returns the number of solutions
+  const th4 = _th4, q = _q, order = _order, Q2 = _set, w2 = _wf2;
+  wk.path = 16; wk.n = 0;
+  const free = force16 === -2;                                        // other sets may be tried
+  const k16 = force16 >= -1 ? force16 : firstSet(rb, true);
+  let no = 0;                                                         // the given set, those that qualify, the others
+  if (k16 >= 0) order[no++] = k16;
+  for (let pass = 0; pass < 2; pass++)
+    for (let i = 0; i < 6; i++) { const k = KORDER[i]; if (k !== k16 && qualifies(rb, k) === (pass === 0)) order[no++] = k; }
+  const ntry = free ? no : (k16 >= 0 ? 1 : 0);
+  let ns = 0, solved = 0, cert = -1, disagree = false, firstFailed = false;
+  let kk = k16 >= 0 ? k16 : 0, rows = 0, n4 = 0, nc = 0, path = 16, cont = false;   // the numbers that are reported: those of the
+  for (let i = 0; i < ntry && cert < 0; i++) {                                      // set that is certified, else of the first one solved
+    const k = order[i];
+    makeChain(rb, k, T, ch); equations(rb, ch, wk); wk.path = 16;
+    const m4 = rootsQ4_16(wk, th4), nreal = st.nreal;
+    if (!st.regular) { if (k === k16) firstFailed = true; continue; }
+    const n2 = recover(rb, T, k, m4, Q2, w2);
+    solved++;
+    if (n2 === nreal) {
+      // Certified.  A row that an earlier set has found and this one has not is kept, and the target is then not reported
+      // as regular.
+      const np0 = ns;
+      for (let j = 0; j < np0 * 6; j++) _pool[j] = Qout[j];
+      for (let j = 0; j < np0; j++) _pw[j] = _wf[j];
+      for (let j = 0; j < n2 * 6; j++) Qout[j] = Q2[j];
+      for (let j = 0; j < n2; j++) _wf[j] = w2[j];
+      ns = mergeRows(Qout, _wf, n2, _pool, _pw, np0); disagree = st.added;
+      cert = k; kk = k; rows = wk.n; n4 = m4; nc = st.candidates; cont = st.cont;
+    } else {
+      ns = mergeRows(Qout, _wf, ns, Q2, w2, n2);
+      if (solved === 1) { kk = k; rows = wk.n; n4 = m4; nc = st.candidates; cont = st.cont; }
+    }
+  }
+  let regular = cert >= 0 && !cont && !disagree;
+  const unsolved = firstFailed || k16 < 0;                            // the given set has not been solved
+  const failed16 = firstFailed ? k16 : -1;
+  if (cert < 0 && free) {
+    // No set is certified, and the target is not reported as regular.  If the given set fails the rank test, the 24 x 24
+    // problem that the fallback chooses is solved too.  If no 16 x 16 problem passes the rank test, so are the 24 x 24
+    // problems of the five other sets.  All solutions are returned together.
+    if (unsolved) {
+      const m24 = fallback24(rb, T, failed16), k24 = st.kept, n24 = recover(rb, T, k24, m24, Q2, w2);
+      const rows24 = wk.n, nc24 = st.candidates, cont24 = st.cont;
+      ns = mergeRows(Qout, _wf, ns, Q2, w2, n24);
+      if (solved === 0) {
+        kk = k24; rows = rows24; n4 = m24; nc = nc24; path = 24; cont = cont24;
+        for (let i = 0; i < no; i++) {
+          const k = order[i];
+          if (k === k24) continue;
+          makeChain(rb, k, T, ch); equations(rb, ch, wk); wk.path = 24;
+          const m4 = rootsQ4_24(wk, th4), n2 = recover(rb, T, k, m4, Q2, w2);
+          ns = mergeRows(Qout, _wf, ns, Q2, w2, n2);
+        }
+      }
+    }
+  } else if (cert < 0 && solved === 0) {
+    // One set only may be used, and its 16 x 16 problem fails the rank test (or none is to be tried): the 24 x 24 path.
+    n4 = fallback24(rb, T, failed16); kk = st.kept;
+    const reg = st.regular;
+    ns = recover(rb, T, kk, n4, Qout, _wf);
+    rows = wk.n; nc = st.candidates; path = 24; cont = st.cont;
+    regular = reg && !cont;
+  }
+  // What the target says about the sets is counted only when it is clear: a pass for the set that is certified, and a
+  // failure for the given one if another is certified (or, when no other may be tried, if the target is regular all the
+  // same).  A degenerate target says nothing about the set that was tried.
+  if (cert >= 0) {
+    learn(rb, cert, true);
+    if (k16 >= 0 && cert !== k16) learn(rb, k16, false);
+  } else if (!free && k16 >= 0 && !cont && (path === 16 || regular)) learn(rb, k16, false);
+  st.cont = cont;
   const mg = force16 === -2 ? rb._margins : _settleMargins, lo = rb.lo, hi = rb.hi;
   let inside = ns;
   for (let i = 0; i < ns; i++) mg[i] = Infinity;
@@ -896,11 +1249,10 @@ function solve(rb, T, Qout, force16 = -2) {                           // T: 16 n
     for (let c = 0; c < 6; c++) Qout[j * 6 + c] = q[c];
     mg[j] = m;
   }
-  if (failed16 >= 0 && regular && !st.cont) learn(rb, failed16, false);
   if (force16 === -2) {                                               // settle() leaves the caller's last result intact
     const last = rb._last;
     last.inside = inside;
-    last.regular = regular && !st.cont; last.rows = wk.n; last.rootsQ4 = n4; last.candidates = nc; last.path = wk.path; last.kept = kk;
+    last.regular = regular; last.rows = rows; last.rootsQ4 = n4; last.candidates = nc; last.path = path; last.kept = kk;
   }
   return ns;
 }
@@ -993,11 +1345,12 @@ function parseURDF(text, baseLink, tipLink) {
 }
 
 // True if the smallest singular value of the spatial Jacobian is at most 1e-3.  Each row of Jt is the twist [o x w, w] of one
-// joint in the frame of B, o in meters; J^T J - 1e-6 I has a Cholesky factor exactly when the smallest singular value is above 1e-3.
+// joint in the frame of B, o in units of the size of the arm; J^T J - 1e-6 I has a Cholesky factor exactly when the smallest
+// singular value is above 1e-3.
 const _twists = f64(36), _chol = f64(36), _frame = f64(16), _link = f64(16);
 function nearSingular(rb, q, offset) {
   const Jt = _twists, L = _chol, M = _frame;
-  M.set(rb.B);
+  M.set(rb._Bu);
   for (let i = 0; i < 6; i++) {
     const x = M[3], y = M[7], z = M[11], wx = M[2], wy = M[6], wz = M[10], a = 6 * i;
     Jt[a] = y * wz - z * wy;
@@ -1016,7 +1369,7 @@ function nearSingular(rb, q, offset) {
       } else L[a + j] = s / L[b + j];
     }
     if (i < 5) {
-      rzLeft(Math.cos(q[offset + i]), Math.sin(q[offset + i]), rb.Fs[i], _link);
+      rzLeft(Math.cos(q[offset + i]), Math.sin(q[offset + i]), rb._Fu[i], _link);
       mul44(M, _link, M);
     }
   }
@@ -1049,6 +1402,54 @@ function solveForOutput(rb, T, options) {
   return kept;
 }
 
+// The target as it is solved.  A rotation part that is orthonormal to 1e-14 is taken as given.  One that differs from a rotation
+// matrix by rounding (a pose read from a file, a float32 matrix) is replaced by the nearest rotation matrix, the orthogonal
+// factor of its polar decomposition (Newton iteration X <- (X + X^-T) / 2); the result is written to the working array _target.
+// RangeError if T is not a rigid transform: an entry is not finite, the last row is not (0, 0, 0, 1), the determinant of the
+// rotation part is not positive, or an entry of R^T R - I exceeds 1e-2.
+const BAD_TARGET = 'T must be a rigid transform: 16 finite numbers with last row (0, 0, 0, 1) and a rotation part that is a ' +
+  'rotation matrix (an entry of R^T R - I above 1e-2, or a determinant that is not positive, is rejected).';
+const _target = f64(16), _tx = f64(9), _tc = f64(9);
+function cofactors(X, C) {                                             // C = det(X) X^-T; returns det(X)
+  C[0] = X[4] * X[8] - X[5] * X[7]; C[1] = X[5] * X[6] - X[3] * X[8]; C[2] = X[3] * X[7] - X[4] * X[6];
+  C[3] = X[2] * X[7] - X[1] * X[8]; C[4] = X[0] * X[8] - X[2] * X[6]; C[5] = X[1] * X[6] - X[0] * X[7];
+  C[6] = X[1] * X[5] - X[2] * X[4]; C[7] = X[2] * X[3] - X[0] * X[5]; C[8] = X[0] * X[4] - X[1] * X[3];
+  return X[0] * C[0] + X[1] * C[1] + X[2] * C[2];
+}
+function rigidTarget(T) {
+  if (T.length !== 16) throw new RangeError(BAD_TARGET);
+  for (let i = 0; i < 16; i++) if (!Number.isFinite(T[i])) throw new RangeError(BAD_TARGET);
+  for (let i = 0; i < 4; i++) if (Math.abs(T[12 + i] - (i === 3 ? 1 : 0)) > 1e-8) throw new RangeError(BAD_TARGET);
+  let dev = 0;
+  for (let i = 0; i < 3; i++) for (let j = 0; j <= i; j++)
+    dev = Math.max(dev, Math.abs(T[i] * T[j] + T[i + 4] * T[j + 4] + T[i + 8] * T[j + 8] - (i === j ? 1 : 0)));
+  const X = _tx, C = _tc;
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) X[3 * i + j] = T[4 * i + j];
+  if (!(dev <= 1e-2) || !(cofactors(X, C) > 0)) throw new RangeError(BAD_TARGET);
+  if (dev <= 1e-14 && T[12] === 0 && T[13] === 0 && T[14] === 0 && T[15] === 1) return T;
+  const P = _target;
+  for (let i = 0; i < 12; i++) P[i] = T[i];
+  P[12] = P[13] = P[14] = 0; P[15] = 1;
+  if (dev <= 1e-14) return P;
+  for (let it = 0; it < 8; it++) {
+    const det = cofactors(X, C);
+    let change = 0;
+    for (let i = 0; i < 9; i++) { const y = 0.5 * (X[i] + C[i] / det); change = Math.max(change, Math.abs(y - X[i])); X[i] = y; }
+    if (change < 1e-16) break;
+  }
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) P[4 * i + j] = X[3 * i + j];
+  return P;
+}
+
+// The target as it is solved, with lengths in units of the size of the arm (written to the working array _unit).
+const _unit = f64(16);
+function unitTarget(rb, T) {
+  const P = rigidTarget(T), U = _unit;
+  for (let i = 0; i < 16; i++) U[i] = P[i];
+  U[3] /= rb.size; U[7] /= rb.size; U[11] /= rb.size;
+  return U;
+}
+
 // ---------------------------------------------------------------- the solver
 const I4 = eye4(), _settleQ = f64(MAXOUT * 6);
 
@@ -1058,20 +1459,26 @@ export class UfcaIK {
   // (4x4 rigid transforms as nested arrays or 16 numbers, row-major).  The constructor prepares the robot:
   // the left sides that do not depend on the target.  Which set of retained joints is tried for a target is decided
   // from the passes and failures counted during the solves (this.np, this.nf); settle() makes the first counts.
-  // tol: largest pose residual of a returned solution (a candidate counts only when the Newton steps have converged).
+  // tol: largest pose residual of a returned solution, with lengths in units of the size of the arm (a candidate counts only
+  // when the Newton steps have converged).
   // limits: null (or false), or six entries [lower, upper] in radians or null; they set the form and the order of the solutions.
   constructor(B, Fs, { tol = 1e-12, jointNames = null, limits = null, includeNearSingular = true } = {}) {
     this.B = toM4(B);
     this.Fs = Fs.map(toM4);
     if (this.Fs.length !== 6) throw new Error('UfcaIK needs F1..F6');
-    let size = 0;                                                     // sum of the lengths of the six link offsets
-    for (const F of this.Fs) size += Math.hypot(F[3], F[7], F[11]);
+    let size = 0;                                                     // the size of the arm: the sum of the lengths of the six
+    for (const F of this.Fs) size += Math.hypot(F[3], F[7], F[11]);  // link offsets, which no reach of the arm can exceed
     if (size > 50) {
       const message = 'UFCA-IK requires lengths in meters. The six link offsets total more than 50 m. Check the model and target units.';
       console.warn(message);
       throw new RangeError(message);
     }
-    this.Fi = this.Fs.map(inv4);
+    // Every computation is made with lengths in units of the size of the arm: the links here, each target where it enters
+    // (unitTarget).  The tests then mean the same for a small and a large arm, and for any unit of length.
+    this.size = size > 0 ? size : 1;
+    const unit = M => { const U = Float64Array.from(M); U[3] /= this.size; U[7] /= this.size; U[11] /= this.size; return U; };
+    this._Bu = unit(this.B); this._Fu = this.Fs.map(unit);
+    this._Fi = this._Fu.map(inv4);
     this.tol = tol;
     this.jointNames = jointNames;
     this.includeNearSingular = includeNearSingular;
@@ -1105,8 +1512,9 @@ export class UfcaIK {
   settle() {
     // the first counts, from three random targets of the arm itself: the set that a solve would try is tried on them until
     // it has three counted tries.  Optional: the choice of the first solves then does not rest on the caller's targets.
-    // The targets are solved completely, so a failure is counted as in any solve; on an arm whose targets are all degenerate
-    // nothing is counted, and the three targets are tried once.
+    // The targets are solved completely, with that set alone: a pass is counted if the set is certified for the target, a
+    // failure if it is not and the target is not found degenerate.  On an arm whose targets are all degenerate nothing is
+    // counted, and the three targets are tried once.
     let Ts = null;
     const skipped = [0, 0, 0, 0, 0, 0];                                 // tries of a set that were not counted
     for (let it = 0; it < 18; it++) {
@@ -1119,8 +1527,8 @@ export class UfcaIK {
       if (!Ts) {
         Ts = [];
         for (let t = 0; t < 3; t++) {
-          const M = Float64Array.from(this.B), tmp = f64(16);
-          for (let j = 0; j < 6; j++) { const a = SELQ[6 * t + j]; rzLeft(Math.cos(a), Math.sin(a), this.Fs[j], tmp); mul44(M, tmp, M); }
+          const M = Float64Array.from(this._Bu), tmp = f64(16);
+          for (let j = 0; j < 6; j++) { const a = SELQ[6 * t + j]; rzLeft(Math.cos(a), Math.sin(a), this._Fu[j], tmp); mul44(M, tmp, M); }
           Ts.push(M);
         }
       }
@@ -1175,7 +1583,7 @@ export class UfcaIK {
 
   ik(T, info = null, options = null) {
     // options.includeNearSingular: true or false for this target; left out, the value given at construction is taken.
-    const n = solveForOutput(this, toM4(T), options), out = new Array(n);
+    const n = solveForOutput(this, unitTarget(this, toM4(T)), options), out = new Array(n);
     for (let i = 0; i < n; i++) out[i] = Array.from(this._solutions.subarray(6 * i, 6 * i + 6));
     if (info) Object.assign(info, this.info);
     return out;
@@ -1184,7 +1592,7 @@ export class UfcaIK {
   solve(T, Q, options = null) {
     // the same without allocation: T as a Float64Array(16), row-major; Q a Float64Array(192) that receives the
     // solutions, six angles each.  Returns their number; this.info describes the call.
-    const n = solveForOutput(this, T, options);
+    const n = solveForOutput(this, unitTarget(this, T), options);
     for (let i = 0; i < n * 6; i++) Q[i] = this._solutions[i];
     return n;
   }

@@ -5,20 +5,27 @@ by Weiwei Wan and Kensuke Harada.
 
 The solver returns all inverse kinematics solutions of a six-revolute (6R) manipulator of **any** geometry.
 Solutions close to a singular configuration are flagged, and `include_near_singular=False` leaves them out.
+For a target with infinitely many solutions, `ik_with_curves` also returns the curves that these solutions form, as
+described under [Continuous families of solutions](#continuous-families-of-solutions).
 
 - **Unified.** Every 6R geometry is treated by the same computation, with no classification of the robot, no
   symbolic derivation, and no generated code. A seven-axis arm is solved with one joint held at any angle.
 - **Fast.** The C++ implementation computes all solutions in 23 microseconds for general geometry and in 28 to 44
   microseconds for commercial six-axis arms. The Python implementation, which uses only NumPy, takes 1.5
-  milliseconds for general geometry and 1.8 to 2.5 milliseconds for commercial six-axis arms.
+  milliseconds for general geometry and 1.8 to 2.5 milliseconds for commercial six-axis arms. Since version 0.5.0
+  the C++ implementation is faster for arms whose equations reduce to a quadratic or a quartic equation in one
+  joint angle. It takes about 20 microseconds for the UR3e, the Lite 6, and the RS007L.
 - **Complete.** The method is complete in exact arithmetic: it yields every isolated solution of a target. The
   implementation uses floating-point arithmetic. In experiments on 2,000 random manipulators, 1,375 manipulators
   with special geometry, and 15 commercial arms, it finds every solution of a multistart numerical reference.
   Close to a singular configuration it may miss a solution or return two nearly equal ones, as explained under
-  [Does it find all solutions?](#does-it-find-all-solutions).
+  [Does it find all solutions?](#does-it-find-all-solutions). The search for the curves of a target with infinitely
+  many solutions is numerical, and it does not guarantee that every curve is found.
 
 Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644). The paper describes version 0.1.0 of the code. Later
-versions use the same mathematics and improve the implementation, as listed under [Versions](#versions).
+versions keep the method of the paper and improve the implementation. Version 0.5.0 adds two parts that are not in
+the paper: a shorter computation for arms whose equations reduce to a quadratic or a quartic equation, and the
+curves of solutions of degenerate targets. The versions are listed under [Versions](#versions).
 
 Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufca_ik/
 
@@ -29,8 +36,9 @@ pip install ufca-ik
 ```
 
 The package contains the Python implementation, which needs only NumPy, and the compiled C++ implementation for
-Windows, Linux, and macOS. The solver also has a JavaScript implementation. Each implementation is a single file,
-which can be copied into a project instead of installing the package.
+Windows, Linux, and macOS. The solver also has a JavaScript implementation. For `ik`, each implementation is a
+single file, which can be copied into a project instead of installing the package. The curves need the other files
+of the package, as listed under [Continuous families of solutions](#continuous-families-of-solutions).
 
 Python (NumPy only):
 
@@ -64,9 +72,13 @@ implementation from the files of this repository without installing the package:
 
 ```
 cd ufca_ik
-g++ -O3 -march=native -std=c++17 -shared -static -o cpp/ufca_ik.dll cpp/ufca_ik.cpp          # Windows (MinGW)
-g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufca_ik.so cpp/ufca_ik.cpp          # Linux, macOS
+g++ -O3 -march=native -Wa,-muse-unaligned-vector-move -std=c++17 -shared -static -o cpp/ufca_ik.dll cpp/ufca_ik.cpp   # Windows (MinGW)
+g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufca_ik.so cpp/ufca_ik.cpp                                   # Linux, macOS
 ```
+
+On Windows the option `-Wa,-muse-unaligned-vector-move` is required together with `-march=native`. MinGW does not
+align the stack as the AVX instructions expect, and a library built without the option can stop with an access
+violation in `ik_with_curves`. The compiled library of the installed package is not affected.
 
 ```python
 from ufca_ik_c import UfcaIKC                             # in the folder ufca_ik of this repository
@@ -113,10 +125,11 @@ seeds and a timeout of 5 ms.
 | `ufca_ik/ufca_ik.py` | Python implementation (class `UfcaIK`) |
 | `ufca_ik/cpp/ufca_ik.cpp` | C++ implementation, no dependencies beyond the standard library |
 | `ufca_ik/ufca_ik_c.py` | Python wrapper of the compiled C++ implementation (class `UfcaIKC`) |
+| `ufca_ik/_curves.py`, `ufca_ik/_curve_numpy.py`, `ufca_ik/cpp/*.h` | Curves of solutions for `ik_with_curves`, in Python and in C++ |
 | `ufca_ik/ufca_ik.js` | JavaScript implementation (class `UfcaIK`) |
 | `ufca_ik/example.py` | A DH robot, a URDF robot, and a seven-axis arm with one joint held |
 | `ufca_ik/robots/` | Kinematics-only URDF files of commercial arms used in the experiments |
-| `benchmark/` | Benchmark sets A, B1, and B2 with all solutions, and the script that scores a solver |
+| `benchmark/` | Benchmark sets A, B1, and B2 with all solutions, the script that scores a solver, and a check of the curves |
 | `ufca_ik.pdf` | The paper, the same text as arXiv:2612.20644. It describes version 0.1.0 of the code |
 | `index.html`, `assets/`, `data/`, `img/` | The project page |
 | `pyproject.toml`, `setup.py`, `package.json` | Descriptions of the package for pip and npm |
@@ -177,8 +190,21 @@ the way of the solvers above.
   Exactly 50 m is allowed. Python raises `ValueError` and JavaScript throws `RangeError`.
   The C functions `ufcaik_init` and `ufcaik_relink` warn on stderr. Their checked variants
   `ufcaik_try_init` and `ufcaik_try_relink` return 1 for success and 0 for rejection.
-  After a rejected initialization or relink, the native solver returns no solutions until a valid model is supplied.
-- Two joint vectors that are closer than 1e-5 rad are treated as one solution and are returned once.
+  After a rejected initialization or relink, the C++ implementation returns no solutions until a valid model is supplied.
+- The solver computes with all lengths divided by the size of the arm, which is the sum of the lengths of its six
+  link offsets. No test of the computation therefore depends on the unit of length or on the size of the arm. The
+  model, the targets, and `fk` keep their unit.
+- The target `T` is a 4x4 rigid transform. Its rotation part may be inexact, as in a pose that was read from a
+  file with a few decimals or in a float32 matrix. The solver replaces such a rotation part by the nearest rotation
+  matrix, and the solutions reach that target. A matrix that is not a rigid transform is rejected: an entry that
+  is not finite, a last row other than `(0, 0, 0, 1)`, a rotation part with a determinant that is not positive, or
+  an entry of `R^T R - I` above 1e-2. Python raises `ValueError`, JavaScript throws `RangeError`, and the C function
+  `ufcaik_solve` returns -1. The C function `ufcaik_target(T, P)` gives the target `P` that is solved.
+- Two joint vectors that are closer than 1e-5 rad are treated as one solution and are returned once. Two solutions
+  at which the Jacobian is singular are treated as one solution when they are closer than 1e-3 rad. Around such a
+  solution the pose is flat, so that postures up to that distance meet it within the tolerance of a solution, and
+  several of them could otherwise be returned. The Jacobian counts as singular here when its sixth singular value is
+  below 1e-10 of the first.
 - `from_dh(d, a, alpha, theta0=None, modified=False, locked=None, base=None, tool=None)` takes standard DH
   parameters (`A_i = Rz(q_i + theta0_i) Tz(d_i) Tx(a_i) Rx(alpha_i)`) or modified DH parameters (Craig).
 - `from_urdf(path, base_link=None, tip_link=None, locked=None)` reads the chain from `base_link` to `tip_link`.
@@ -204,10 +230,29 @@ the way of the solvers above.
 - A joint whose range is wider than a full turn has two angles inside its range for one posture, 2 pi apart. The solver
   gives the one nearer to the middle of the range. The other one follows by adding or subtracting 2 pi.
 - If a dictionary is passed as `info`, it receives `regular`, `kept`, `path`, `roots_q4`, `inside`, and `margin`. The entry `regular`
-  is `False` when the solver reports the target as degenerate, for example when the target has a continuum of
-  solutions. The entry `kept` is the index `k` of the set of retained joints that was used, which are the joints
-  `k+3`, `k+4`, and `k+5` of the chain, counted cyclically. The entry `path` is 16 for the merged system and 24
-  for the fallback.
+  is `True` when the list of solutions is certified, as the next item explains. It is `False` when the solver
+  reports the target as degenerate, for example when the target has a continuum of solutions, and when the list
+  could not be certified. The entry `kept` is the index `k` of the set of retained joints that was used, which are the joints
+  `k+3`, `k+4`, and `k+5` of the chain, counted cyclically. The entry `path` tells which computation gave the
+  solutions. It is 16 for the 16x16 eigenvalue problem and 24 for the fallback. In the C++ implementation it can
+  also be 2 or 4, as the next item explains.
+- The solver certifies the list of solutions of a target by a count. Every root of the 16x16 problem that counts as
+  real belongs to one solution. A set of retained joints is therefore certified for a target when the number of
+  these roots equals the number of solutions that the set returns. Close to a singular configuration a solution can
+  be lost at a multiple root of the eliminated angle, and the count then does not hold. Two nearly equal real roots
+  can also be computed as a pair of complex roots, and the count would then hold with both solutions missing. A set
+  is therefore not certified either when a complex root lies as close to the real axis as the error of a double
+  root. The solver then tries the
+  next set, which eliminates another joint angle and separates such solutions. It returns the solutions of the
+  first set that is certified, and `info["regular"]` is `True` only in this case. If no set is certified, it returns
+  the solutions of all sets together, and `info["regular"]` is `False`. For an arm of general geometry the first
+  set is certified for more than 99 percent of random targets, so the count does not change the time of a query.
+- For some arms the equations of a target reduce to a quadratic or a quartic equation in the angle of the middle
+  retained joint. The C++ implementation tests this on the coefficients of each target before it forms the 16x16
+  problem, and it then solves the shorter equation. The number 2 or 4 is the degree of that equation, not the
+  number of solutions. If the shorter computation is uncertain for a target, or if one of its solutions is near
+  singular, the target is solved by the 16x16 problem as before. The Python and JavaScript implementations always
+  use the 16x16 problem.
 
 ## Method in brief
 
@@ -219,15 +264,81 @@ the way of the solvers above.
    eight products of the sines and cosines of the other two angles. No equation is created by multiplication,
    which is the step that fails in the classical elimination for intersecting and parallel axes.
 4. Three consecutive joints are retained, and there are six such sets. A rank test decides for each target whether
-   the set that is tried can be used. If not, a fallback with one multiplication is used, which selects among the
-   six sets by the conditioning of its problem.
-5. Nothing is tested when a solver object is made. The solver counts how often the rank test passes and fails for
-   each set, and it tries the first set that seldom fails. A set that keeps failing therefore gives way to the next
-   one. A failure is counted only if the target is then reported as regular, because a degenerate target can make
-   the test of a good set fail. These counts decide only which set is tried first. They never decide whether a
-   solution is found.
+   a set can be used. The solver tries the sets in turn until one is certified for the target, as described under
+   [Conventions](#conventions). A fallback with one multiplication selects among the six sets by the conditioning
+   of its problem. It is solved as well when the first set fails the rank test and no other set is certified.
+5. Nothing is tested when a solver object is made. The solver counts for each set how often it was certified and
+   how often another set had to take its place, and it tries first the set that seldom fails. A set that keeps
+   failing therefore gives way to the next one. A target for which no set is certified is not counted, because a
+   degenerate target can make a good set fail. These counts decide only the order in which the sets are tried.
+   They never decide whether a solution is found.
 
-Targets with a continuum of solutions are outside the scope of the solver, and it does not enumerate them.
+## Continuous families of solutions
+
+A target can have infinitely many solutions. An example is a wrist singularity at which two wrist axes lie on one
+line: the two joints can turn against each other while the tool stays at the target. The solutions then form a
+curve in the space of the six joint angles. `ik_with_curves` returns these curves together with the isolated
+solutions.
+
+```python
+from pathlib import Path
+import numpy as np
+import ufca_ik
+
+model = Path(ufca_ik.__file__).parent / "robots" / "ur3e.urdf"
+arm = ufca_ik.UfcaIKC.from_urdf(model)                    # or ufca_ik.UfcaIK for the NumPy implementation
+T = ufca_ik.UfcaIK.from_urdf(model).fk([0, 0, np.pi / 2, 0, 0, 0])
+Q, curves = arm.ik_with_curves(T)
+print(Q.shape, [c.shape for c in curves])                 # (4, 6) [(199, 6), (199, 6)]
+```
+
+- `Q` is an `(n, 6)` array of the isolated solutions. For a target without a curve it is what `ik(T)` returns:
+  the same rows in the same order. A solution that lies on a curve is not in `Q`. A posture with a singular
+  Jacobian that lies within 1e-3 rad of a curve is counted as a point of that curve. Such postures occur around a
+  point of a curve at which the Jacobian loses a second rank: the pose is so flat there that they meet it within
+  the tolerance of a solution.
+- `curves` is a list with one array for each curve. An array has the shape `(m, 6)`, and a row is one posture: the
+  six joint angles in radians. The rows follow the curve, and every row is a solution of the target.
+- Neighboring rows are at most `step` radians apart. The distance is the norm of the six angle differences, each
+  taken in (-pi, pi]. The default is `step=0.06`, and a smaller value gives more rows.
+- A curve of solutions is closed. After the last row of its array comes the first row again, which is not repeated.
+- With joint limits, `ik_with_curves(T, whole=False)` returns only what lies inside the limits: the rows of `Q`
+  inside the limits, and the stretches of the curves between two limits. The first and the last row of a stretch
+  are postures at which a joint is at one of its limits.
+- If a dictionary is passed as `info`, it receives `regular`, `path`, `inside`, `margin`, `near_singular`,
+  `near_singular_mask`, and `filtered_near_singular` for the rows of `Q`, with the meaning that they have in `ik`.
+  It also receives `closed`, a list with one entry for each array: `True` for a whole closed curve and `False` for
+  a stretch.
+- `include_near_singular=False` leaves the near-singular rows of `Q` out. It does not change the curves.
+
+The arrays are plain NumPy arrays. The following lines pick the solution nearest to the present posture among
+the isolated solutions and the rows of the curves.
+
+```python
+q_now = np.array([0.1, -0.4, 1.0, -0.5, 0.1, 0.2])
+wrap = lambda d: (d + np.pi) % (2 * np.pi) - np.pi
+rows = np.vstack([Q] + curves)
+q_next = rows[np.argmin(np.linalg.norm(wrap(rows - q_now), axis=1))]
+```
+
+**When a curve is returned.** A curve is returned only when the target is degenerate to rounding, which means to
+about 1e-13. A target that is computed in double precision from an exactly singular posture meets this condition.
+A target that is only close to a degenerate one does not. For example, a pose that was rounded to a few decimals
+or stored as float32 has isolated solutions only. They are returned in `Q`, and the ones close to a singular
+configuration are flagged. The search for the curves is numerical. It does not guarantee that every curve of a
+target is found, and an empty list does not prove that the target has no curve.
+
+**Implementations.** The C++ implementation builds a formula of each curve from the equations of the solver and
+takes the rows from it. If it cannot build a formula, it follows the curve step by step. A target with a curve
+takes 0.3 to 1 millisecond, and up to 3 milliseconds when the curve passes through a point at which the Jacobian
+loses a second rank. The NumPy implementation always follows the curve step by step and takes 13 to 300
+milliseconds. For a target without a curve, `ik_with_curves` costs about as much as `ik` in both implementations.
+The JavaScript implementation has no `ik_with_curves`.
+
+**Files.** The curves need the files `_curves.py` and `_curve_numpy.py` next to the Python modules. The C++
+library must be built with the header files of `cpp/` next to `ufca_ik.cpp`. Without the headers the library is
+built for `ik` alone. The C functions of the curves are listed at the top of `cpp/ufca_ik.cpp`. The command
+`python benchmark/check_curves.py --cpp` checks both implementations of an installed package.
 
 ## Questions and answers
 
@@ -326,21 +437,27 @@ for targets with infinitely many solutions. No exception was found in the experi
 The implementation computes in floating-point arithmetic, so it is checked by experiment. It finds every solution of a multistart numerical reference on 2,000 random
 manipulators, on 1,375 manipulators with special geometry, and on 15 commercial arms. Close to a singular
 configuration, two solutions can lie very near each other. There the computed roots lose accuracy. The solver may
-then miss one of the two, or return two rows that differ by little more than the duplicate radius of 1e-5 rad. This
-can happen even when the target is reported as regular. Such rows are flagged, as described under
-[Near-singular solutions](#how-can-i-leave-near-singular-solutions-out). In our tests no solution away from singular
-configurations was missed.
+then miss one of the two, or return two rows that differ by little more than the duplicate radius of 1e-5 rad.
+Since version 0.5.0 the solver certifies the list of solutions by a count, as described under
+[Conventions](#conventions), and it reports a target as regular only if the count holds. On a set of 4,705 targets,
+most of them close to singular configurations, the C++ implementation missed a solution on 12 targets, and it
+reported none of these 12 as regular. The count is a numerical test and not a proof. Near-singular rows are
+flagged, as described under [Near-singular solutions](#how-can-i-leave-near-singular-solutions-out). In our tests no
+solution away from singular configurations was missed.
 
 ### What happens at a singular target?
 
-A target with infinitely many solutions is reported as degenerate, and its solutions are not enumerated. An example is
-the wrist singularity of an arm with a spherical wrist, at which two wrist axes coincide and only a combination of
-their two angles is determined. The solver reports such a target in the entry `regular` of a dictionary.
+At a singular target a solution has a singular Jacobian. Such a solution can be isolated, or it can lie on a curve
+of solutions. An example of a curve is the wrist singularity of an arm with a spherical wrist, at which two wrist
+axes coincide and only a combination of their two angles is determined. `ik` reports a degenerate target in the
+entry `regular` of a dictionary and returns the isolated solutions that it finds. `ik_with_curves` also returns
+the curves, as described under [Continuous families of solutions](#continuous-families-of-solutions).
 
 ```python
 info = {}
 Q = ik.ik(T, info)
 print(info["regular"])        # False if the target was reported as degenerate
+Q, curves = ik.ik_with_curves(T)
 ```
 
 ### How can I leave near-singular solutions out?
@@ -365,9 +482,12 @@ means that all solutions found were left out. The option does not change `regula
 joints, or the use of the fallback. A flag does not tell whether a solution was missed.
 
 Each flag tests whether the smallest singular value of the spatial Jacobian is at most `1e-3`. The columns are
-`[origin × axis, axis]` in the reference frame of `B`, with lengths in meters. This threshold is a heuristic
-that depends on the arm dimensions and the reference origin. A Cholesky test on the shifted Gram matrix avoids
-computing the singular values. Requesting all rows without diagnostics skips this check.
+`[origin × axis, axis]` in the reference frame of `B`, with lengths in units of the size of the arm, as defined
+under [Conventions](#conventions). The flags therefore do not depend on the unit of length or on the size of the
+arm. The threshold is a heuristic, and it depends on the reference origin. A Cholesky test on the shifted Gram matrix avoids
+computing the singular values. The test is skipped when all rows are requested and no dictionary is passed as
+`info`. The shorter computation of version 0.5.0 always makes it, because it gives a near-singular target back to
+the 16x16 problem.
 
 JavaScript accepts `{ includeNearSingular: false }` on construction or as the third argument of `ik` or `solve`.
 The corresponding fields are `nearSingular`, `nearSingularMask` and `filteredNearSingular`.
@@ -379,9 +499,56 @@ near-singular rows out, and 1 as the fifth argument keeps them. The last two out
 
 ## Versions
 
-The paper describes version 0.1.0 (tag `v0.1.0`). The later versions use the mathematics of the paper without change:
-the same equations, the same 16x16 eigenvalue problem, and the same fallback. They change how the set of retained joints
-is selected, how fast a solver object is made, and in which form and order the solutions are returned.
+The paper describes version 0.1.0 (tag `v0.1.0`). The later versions keep the method of the paper: the same equations,
+the same 16x16 eigenvalue problem, and the same fallback. They change how the set of retained joints is selected, how
+fast a solver object is made, and in which form and order the solutions are returned. Version 0.5.0 adds two parts
+that are not in the paper.
+
+Version 0.5.0 adds a shorter computation for some arms, the curves of solutions of degenerate targets, a check of
+the target, and a certificate of the list of solutions. `ik` is called as before. There is no version 0.4.0.
+
+- For some arms the equations of a target reduce to a quadratic or a quartic equation in one joint angle. The C++
+  implementation solves this shorter equation and falls back to the 16x16 problem when the result is uncertain. It
+  takes about 20 microseconds instead of 30 for the UR3e, and about 22 instead of 46 for the Lite 6 and the RS007L.
+  The time for general geometry is unchanged. `info["path"]` is 2 or 4 for a target that was solved in this way.
+  The Python and JavaScript implementations do not have this part.
+- `ik_with_curves(T)` returns `Q, curves` for a target that may have infinitely many solutions, as described under
+  [Continuous families of solutions](#continuous-families-of-solutions). It is available in the Python and C++
+  implementations.
+- The rotation part of a target may be inexact. A target whose rotation part differs from a rotation matrix by
+  rounding is solved for the nearest rotation matrix. Earlier versions returned no solution for such a target,
+  for example for a pose with ten decimals or a float32 matrix, and gave no message. A matrix that is not a rigid
+  transform is now rejected: Python raises `ValueError`, JavaScript throws `RangeError`, and `ufcaik_solve`
+  returns -1.
+- Two solutions with a singular Jacobian that are closer than 1e-3 rad are returned once, as described under
+  [Conventions](#conventions). On a set of 4,705 targets, most of them close to singular configurations, this
+  removes about a quarter of the pairs of nearly equal solutions. The remaining pairs are mostly two different
+  solutions that lie close to each other.
+- The list of solutions of a target is certified by a count, as described under [Conventions](#conventions), and
+  `info["regular"]` is `True` only for a certified list. On a set of 4,705 targets, most of them close to singular
+  configurations, earlier versions lost a solution and still reported the target as regular on 1 target in the
+  C++ implementation and on 6 targets in the Python implementation. With the count this happens on none. On the
+  benchmark sets of arms with special geometry, 14 of 4,785 targets are now reported as not regular although no
+  solution is missing. On the 19,998 targets of general geometry there is none. In a further test each set of
+  retained joints solved each of the 4,705 targets alone, and no set passed the count with a solution missing.
+- The roots of the 16x16 problem are computed more accurately where the problem is ill conditioned. Its eight
+  equations are now an orthonormal basis of the span of the equations of a target. When the condition number of
+  the leading matrix of the problem exceeds 1e6, the roots are computed by the QZ algorithm, which does not invert
+  that matrix. Earlier versions lost several more digits in that case, and two nearly equal real roots could come
+  out as a pair of complex roots. On 1,705 targets close to singular configurations, the fallback is now needed for
+  21 targets instead of 125, and the mean time of a query fell from 0.20 to 0.10 ms. The time for ordinary targets
+  is unchanged. The solutions were refined to full accuracy before and are not affected.
+- All lengths are divided by the size of the arm before the computation, as described under
+  [Conventions](#conventions). Earlier versions computed in meters, and their near-singular flags and their entry
+  `regular` changed when an arm and its targets were given in another unit. The near-singular flags of an arm are
+  now those of an arm of size one. For the 15 commercial arms, which have sizes of 0.7 to 2.1 m, 0.59 percent of
+  the solutions of random targets are flagged, against 0.48 percent before.
+- The JavaScript implementation refines a solution with the QR step that the C++ implementation has used since
+  version 0.3.0. Close to singular configurations it now returns nearly the same rows as the C++ implementation.
+- The C++ and JavaScript implementations test for a singular Jacobian at the solution itself. They used the
+  Jacobian of the last iterate before it, which could miss a singular solution.
+- The build command for Windows has the additional option `-Wa,-muse-unaligned-vector-move`, which is required
+  together with `-march=native`.
 
 Version 0.3.0 changes the units of the input. This change is not compatible with earlier versions.
 

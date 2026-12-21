@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite the paper below."
 title: "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators"
 type: software
-version: "0.3.0"
+version: "0.5.0"
 authors:
   - family-names: Wan
     given-names: Weiwei

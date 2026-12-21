@@ -372,7 +372,7 @@ ik7 = UfcaIKC.from_urdf("my_arm7.urdf", locked={"joint3": 0.4})       # 7-axis a
     general geometry and 1.8 to 2.5 ms for commercial six-axis arms on the same processor.
   </p>
   <p>
-    For use without Python, the C++ implementation is the single file
+    For use without Python, the C++ implementation of the solver is the single file
     <a href="ufca_ik/cpp/ufca_ik.cpp">ufca_ik.cpp</a>, which needs only the standard library. The JavaScript
     implementation is the single file <a href="ufca_ik/ufca_ik.js">ufca_ik.js</a>, which has no dependencies and
     computes the solutions on this page. All code is under the MIT License.
@@ -545,14 +545,18 @@ Q = ik7.ik(T)                                                       # (n, 6): th
   <details class="qa">
     <summary>What happens at a singular target?</summary>
     <p>
-      A target with infinitely many solutions is reported as degenerate, and its solutions are not enumerated. An
-      example is the wrist singularity of an arm with a spherical wrist, at which two wrist axes coincide and only a
-      combination of their two angles is determined. The solver reports such a target in the entry
-      <code>regular</code> of a dictionary.
+      At a singular target a solution has a singular Jacobian. Such a solution can be isolated, or it can lie on a
+      curve of solutions. An example of a curve is the wrist singularity of an arm with a spherical wrist, at which two
+      wrist axes coincide and only a combination of their two angles is determined. <code>ik</code> reports a
+      degenerate target in the entry <code>regular</code> of a dictionary and returns the isolated solutions that it
+      finds. Since version 0.5.0, <code>ik_with_curves</code> of the Python and C++ implementations also returns the
+      curves: one array of postures for each curve. A curve is returned only for a target that is degenerate to
+      rounding, and the search does not guarantee that every curve is found.
     </p>
 <pre><code>info = {}
 Q = ik.ik(T, info)
-print(info["regular"])        # False if the target was reported as degenerate</code></pre>
+print(info["regular"])        # False if the target was reported as degenerate
+Q, curves = ik.ik_with_curves(T)   # the isolated solutions, and an (m, 6) array for each curve</code></pre>
   </details>
 </section>
 
