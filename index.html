@@ -273,6 +273,7 @@
     <tbody>
       <tr><td>This solver 0.1.0, C++ (as in the paper)</td><td>100%</td><td>100%</td><td>100%</td><td>26&ndash;29 &micro;s</td><td>0.36&ndash;0.38 ms</td></tr>
       <tr><td>This solver 0.2, C++</td><td>100%</td><td>100%</td><td>100%</td><td>28&ndash;30 &micro;s</td><td>0.03&ndash;0.04 ms</td></tr>
+      <tr><td>This solver 0.6, C++</td><td>100%</td><td>100%</td><td>100%</td><td>21&ndash;24 &micro;s</td><td>0.03 ms</td></tr>
       <tr class="sep"><td><a href="https://github.com/OstermD/EAIK">EAIK</a> 1.2.2</td><td>accepts none</td><td>93.3%*</td><td>93.0%*</td><td>12&ndash;15 &micro;s</td><td>0.09 ms</td></tr>
       <tr><td><a href="https://github.com/rpiRobotics/ik-geo">IK-Geo</a> (Rust)</td><td>3.1%</td><td>33.2%</td><td>32.8%</td><td>0.3&ndash;8 ms</td><td>none</td></tr>
       <tr><td><a href="https://github.com/personalrobotics/ssik">ssik</a> 9.1.0, compiled</td><td>all but one</td><td>77.3%</td><td>86.9%</td><td>0.20&ndash;0.35 ms</td><td>46&ndash;75 s</td></tr>
@@ -282,8 +283,8 @@
   </table>
   </div>
   <p class="note">
-    The table summarizes Table 9 of the paper. The row of version 0.2 was measured after the paper, in the same way
-    and on the same machine. Since version 0.2, nothing is tested when a solver object is made, which shortens the first
+    The table summarizes Table 9 of the paper. The rows of the versions 0.2 and 0.6 were measured after the paper, in the
+    same way and on the same machine. Since version 0.2, nothing is tested when a solver object is made, which shortens the first
     query for a new manipulator. All solvers were run on the same targets and on the same machine. The
     nondegenerate targets have 71,096 solutions in set A (2,000 random manipulators, 10 targets each), 19,384 in set B1
     (4,045 targets with special geometry), and 2,938 in set B2 (740 targets). A solution counts as found if the solver
@@ -458,7 +459,7 @@ const Q = ik.ik(T);                                        // array of 6-vectors
       and generates C++ code for it. EAIK and IK-Geo classify the manipulator and solve it by geometric subproblems,
       and IK-Geo searches over one or two joint angles if no closed form exists. ssik classifies the manipulator and
       generates code. This solver does not classify the manipulator, derives nothing symbolically, and generates no
-      code, so the first query for a new manipulator takes about 0.04 ms. Before version 0.2, it took about 0.4 ms.
+      code, so the first query for a new manipulator takes about 0.03 ms. Before version 0.2, it took about 0.4 ms.
     </p>
     <p>
       On the benchmark sets, this solver finds every known solution of every manipulator, which none of EAIK, IK-Geo,
@@ -518,11 +519,11 @@ Q = ik7.ik(T)                                                       # (n, 6): th
   <details class="qa">
     <summary>How fast is it?</summary>
     <p>
-      The C++ implementation returns all solutions of a target in 23&nbsp;&micro;s for general geometry and in 27 to
-      42&nbsp;&micro;s for commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first
-      query for a new manipulator takes about 0.04 ms, because nothing is derived or compiled for it. Before version 0.2,
+      The C++ implementation returns all solutions of a target in 18&nbsp;&micro;s for general geometry and in 20 to
+      27&nbsp;&micro;s for commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first
+      query for a new manipulator takes about 0.03 ms, because nothing is derived or compiled for it. Before version 0.2,
       it took about 0.4 ms. The Python
-      implementation, which needs only NumPy, takes 1.5 to 2.5 ms.
+      implementation, which needs only NumPy, takes 1.2 to 1.8 ms.
     </p>
   </details>
   <details class="qa">
