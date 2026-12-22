@@ -1,15 +1,17 @@
-"""ctypes wrapper of cpp/ufca_ik.cpp (build with MinGW:  g++ -O3 -march=native -Wa,-muse-unaligned-vector-move -std=c++17 -shared -static
--o cpp/ufca_ik.dll cpp/ufca_ik.cpp;  on Linux or macOS:  g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufca_ik.so cpp/ufca_ik.cpp)
+"""ctypes wrapper of cpp/ufca_ik.cpp (build with MinGW:  g++ -O3 -march=native -ffp-contract=off -Wa,-muse-unaligned-vector-move -std=c++17
+-shared -static -o cpp/ufca_ik.dll cpp/ufca_ik.cpp;  on Linux or macOS:  g++ -O3 -march=native -ffp-contract=off -std=c++17 -shared -fPIC
+-o cpp/libufca_ik.so cpp/ufca_ik.cpp)
 
     ik = UfcaIKC(B, Fs)            # or UfcaIKC.from_dh(...), .from_urdf(...)
     Q = ik.ik(T)                     # (n, 6): all solutions found
     Q = ik.ik(T, include_near_singular=False)  # leave near-singular ones out for this target
     sec, nsol = ik.bench(Ts, reps)   # time of reps * len(Ts) solves, measured inside the library
 
-No test poses are needed at construction. The merged coefficients for the current target can give a quadratic or
-quartic equation. An uncertain result goes through the standard 16/24 solver. Only the last successful ordering
-is remembered for reduction, and every target is checked again. ik.settle() trains the 16x16 path alone.
-ik.relink(B, Fs) retains the 16x16 counts and clears the reduction hint. The solutions
+No test poses are needed at construction.  A target is solved in one of three ways, by the geometry of the arm and of
+the target: a 4 x 4 problem if three neighbouring joints are a special group (their axes pass through one point or are all
+parallel); a Dixon matrix if a pair of neighbouring joints with skew axes can be eliminated; the eight equations of a set of
+three retained joints otherwise.  An uncertain result of the first way goes through the third.  ik.settle() makes the first
+counts of the sets.  ik.relink(B, Fs) keeps these counts.  The solutions
 come in a fixed order: by the margin to the joint limits when these are known (from a URDF file, or limits=...), otherwise by
 the joint angles; see ufca_ik.py.
 Lengths in meters.  A manipulator whose six link offsets add up to more than 50 m is rejected, and the object returns no
@@ -26,9 +28,9 @@ try:
 except ImportError:
     import ufca_ik as _u                      # used as a file next to ufca_ik.py
 if __package__:
-    from ._curves import TRACE_STEP, Curve, _step, finish
+    from ._curves import TRACE_STEP, Curve, _step, as_ik, covered, finish
 else:
-    from _curves import TRACE_STEP, Curve, _step, finish
+    from _curves import TRACE_STEP, Curve, _step, as_ik, covered, finish
 
 _lib = ctypes.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpp", "ufca_ik.dll" if os.name == "nt" else "libufca_ik.so"))
 _dp = ctypes.POINTER(ctypes.c_double)
@@ -144,13 +146,14 @@ class UfcaIKC:
 
     @property
     def triples(self):
-        """Qualifying triples for the standard 16x16 path, in order. Makes the first counts if needed.
-        The optional reduction can use a different triple, reported in info["kept"]."""
+        """The sets of retained joints that qualify at present, in the order in which they would be tried for a target that
+        leaves the axes of joints 6 and 1 skew.  Makes the first counts if needed.  The 4 x 4 problem of a special group
+        can use another set, reported in info["kept"]."""
         _lib.ufcaik_settle(self._rb); ks = (ctypes.c_int * 6)(); return [ks[i] for i in range(_lib.ufcaik_triples(self._rb, ks))]
 
     @property
     def counts(self):
-        """passes and failures of the 16 x 16 problem of each of the six kept triples, as counted so far (old counts fade)"""
+        """passes and failures of each of the six sets of retained joints, as counted so far (old counts fade)"""
         c = (ctypes.c_int * 12)(); _lib.ufcaik_counts(self._rb, c); return list(c[:6]), list(c[6:])
 
     @classmethod
@@ -167,8 +170,9 @@ class UfcaIKC:
         return int(self.include_near_singular if override is None else bool(override))
 
     def ik(self, T, info=None, *, include_near_singular=None):
-        """None uses the near-singular setting given at construction. When info is supplied, info["path"]
-        reports 2 or 4 for a successful reduction, 16 for the standard path and 24 for its fallback."""
+        """None uses the near-singular setting given at construction. When info is supplied, info["path"] reports 2 or 4
+        for the 4 x 4 problem of a special group (its degree), 16 for a 16 x 16 problem and 24 for the fallback;
+        info["rows"] is 4 when the 16 x 16 problem came from the Dixon matrix of an eliminated pair."""
         if np.iscomplexobj(T): raise ValueError(_u._BAD_TARGET)
         T = np.ascontiguousarray(T, float)
         if T.shape != (4, 4): raise ValueError(_u._BAD_TARGET)
@@ -199,8 +203,11 @@ class UfcaIKC:
         Q is an (n, 6) array of the isolated solutions; for a target without a curve it is what ik(T) returns.  curves is a
         list with one (m, 6) array for each curve of solutions, with neighbouring rows at most step radians apart.
         whole=False keeps only what lies inside the joint limits.  info receives regular, path, inside, margin,
-        near_singular, near_singular_mask, filtered_near_singular and closed.  This implementation builds a formula
-        of each curve where it can and follows the curve step by step otherwise.
+        near_singular, near_singular_mask, filtered_near_singular and closed.  The target is first solved as ik solves
+        it; if that solve certifies it as regular and no row is near singular, there is no curve.  Otherwise the curves are
+        searched for: the target is solved again by the eight equations, and this implementation builds a formula of each
+        curve where it can and follows the curve step by step where it cannot.  Unless the search finds a curve, an
+        undecided posture or a solution that ik has not, Q and the entries of info are those of ik.
         """
         if not _has_curves:
             raise ImportError("ik_with_curves needs a library that was built with the headers of cpp/ next to ufca_ik.cpp.")
@@ -210,14 +217,25 @@ class UfcaIKC:
         given = np.ascontiguousarray(given, dtype=float); T = np.empty((4, 4))
         if not _lib.ufcaik_target(_p(given), _p(T)): raise ValueError(_u._BAD_TARGET)
         step = _step(step)
+        # An ordinary solve, as ik makes it, into buffers of this call, so that calls do not share one.
+        rows = np.empty((32, 6)); entries = (ctypes.c_int * 8)(); near = np.empty(32, dtype=bool); filtered = ctypes.c_int()
+        n = _lib.ufcaik_solve_ex(self._rb, _p(given), _p(rows), entries, 1, near.ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte)),
+                                 ctypes.byref(filtered))
+        if n < 0: raise ValueError(_u._BAD_TARGET)
+        Q = rows[:n].copy(); margin = np.zeros(n)
+        if n: _lib.ufcaik_margins(self._rb, _p(Q), n, _p(margin))
+        plain = dict(regular=bool(entries[0]), path=entries[4], inside=entries[6], margin=margin, near_singular_mask=near[:n].copy())
+        include = self.include_near_singular if include_near_singular is None else bool(include_near_singular)
+        if plain['regular'] and not plain['near_singular_mask'].any():
+            return as_ik(Q, plain, whole, include, info)
         counts = (ctypes.c_int * 9)()
-        rows = np.empty((32, 6))                                      # a buffer of this call, so that calls do not share one
         handle = _query(self._rb, T.ctypes.data, rows.ctypes.data, counts, int(not whole))
         if not handle:
             n = counts[0]
             if n == -2: raise ValueError(_u._BAD_TARGET)
             if n < 0: raise RuntimeError("The curves could not be built in the compiled library.")
-            # A regular target without a curve: the rows of ik in their order.  None of them is near singular.
+            # The eight equations find the target regular and without a curve; rows holds their solutions in the order of ik.
+            if covered(rows[:n], Q): return as_ik(Q, plain, whole, include, info)
             Q = rows[:n].copy()
             if info is not None:
                 m = np.zeros(n)
@@ -243,6 +261,8 @@ class UfcaIKC:
             finally:
                 _lib.ufcaik_curves_free(handle)
             curves = [samples[i:j] for i, j in zip(offsets[:-1], offsets[1:])]
+        if not curves and not len(undecided) and covered(points, Q):
+            return as_ik(Q, plain, whole, include, info)
         return finish(self, T, points, curves, undecided, step, whole, info, include_near_singular, regular, path,
                       self._configured_limits, self._order)
 

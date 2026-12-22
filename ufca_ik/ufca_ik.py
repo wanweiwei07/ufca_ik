@@ -33,6 +33,26 @@ to the middle of the range is given.
     Q = ik.ik(T, include_near_singular=False)     # leave near-singular solutions out
 
 Outline
+    A target is solved in one of three ways, by the geometry of the arm and of the target.  info['path'] tells which.
+    A. Special group (path 2 or 4).  Three neighbouring joints whose axes pass through one point or are all parallel make
+       poses that fill a four-dimensional linear space (the loop is written in dual quaternions).  The three other joints
+       then satisfy four linear equations: a 4 x 4 problem in the half angle of the middle one, with at most four roots
+       (path is the degree found).  Anything uncertain rejects the result, a singular or near-singular solution included,
+       and the target goes to C.
+    B. Skew pair (path 16, info['rows'] = 4).  Two neighbouring joints with skew axes are eliminated linearly, which leaves
+       four equations in the four other joints.  One of these is hidden; the Dixon matrix of the three others is 6 x 6 of
+       degree 4 in the hidden unknown, and its roots other than the eight at +-i are the eigenvalues of a 16 x 16 matrix.
+       At each root the three angles are read from the null vectors of the Dixon matrix and the eliminated pair from the
+       span of its poses: linear steps, no iteration.  A root that two solutions share has two null vectors on each side,
+       and a quadratic equation separates the two solutions.  A root at which neither applies is read from the eight
+       equations of C.  A pair is used only if the mutual moment of its axes
+       (distance times sine of the angle, in units of the arm) is at least 1e-4, the three unknown joints are at least that
+       far from a special group, and the leading matrix has a condition number of at most 1e5 for the target.  An arm with
+       a special group is not solved this way: its problem has fewer than 16 solutions, and the other roots of the Dixon
+       determinant, which belong to no posture, can be real.
+    C. Otherwise the eight equations of a set of three retained joints (path 16, or 24 for the fallback), steps 0 to 5.
+    The sets, the count that certifies a set, and info['regular'] (steps 6 and 7) are the same for B and C: the hidden joint
+    of a set is its middle joint, and each set has two loops with a pair to eliminate and that joint hidden.
     0. The loop  Rz(q1) F1 ... Rz(q6) F6 (T^-1 B) = I  can be started at any joint.  Starting at joint k+1 gives a chain
        G1 .. G6 of the same form (the target then sits in one link transform), whose joints 3, 4, 5 are the RETAINED
        joints (original joints k+3, k+4, k+5, cyclically).  The set is chosen per target (step 5).
@@ -84,6 +104,7 @@ Outline
        info['filtered_near_singular'] counts excluded rows. info['near_singular_mask'] follows the returned rows.
 """
 import functools
+import itertools
 import math
 import warnings
 import xml.etree.ElementTree as ET
@@ -531,6 +552,287 @@ def _left_B(Gi):
     return np.einsum('xa,yb,zc,abck->xyzk', _D3, _D3, _D3, L)
 
 
+# ---------------------------------------------------------------- the loop in dual quaternions (steps A and B)
+# A rigid transform as a unit dual quaternion: 8 numbers, the real part (w, x, y, z) for the rotation and the dual part for
+# the translation.  A joint that turns by q about its z axis is cos(q/2) + sin(q/2) k.
+_FIT_MIN = 1e-4          # a pair is eliminated by a Dixon loop only if the mutual moment of its axes is at least this, and the
+                         # three unknown joints of the loop are at least this far from a special group
+_DIXON_LIMIT = 1e5       # largest condition number of the leading matrix for which the roots of a Dixon matrix are used
+_ONE8 = np.array([1.0, 0, 0, 0, 0, 0, 0, 0]); _K8 = np.array([0.0, 0, 0, 1, 0, 0, 0, 0])
+_CONJ8 = np.array([1.0, -1, -1, -1, 1, -1, -1, -1])                              # times this: the inverse of a unit dual quaternion
+
+
+def _qmul(a, b):
+    return np.array([a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3], a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+                     a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1], a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]])
+
+
+def _dqmul(a, b):
+    return np.concatenate([_qmul(a[:4], b[:4]), _qmul(a[:4], b[4:]) + _qmul(a[4:], b[:4])])
+
+
+def _dq_right(b):
+    """the 8 x 8 matrix of  x -> x b"""
+    def q(v): return np.array([[v[0], -v[1], -v[2], -v[3]], [v[1], v[0], v[3], -v[2]], [v[2], -v[3], v[0], v[1]], [v[3], v[2], -v[1], v[0]]])
+    M = np.zeros((8, 8)); M[:4, :4] = M[4:, 4:] = q(b[:4]); M[4:, :4] = q(b[4:]); return M
+
+
+def _dq_left(a):
+    """the 8 x 8 matrix of  x -> a x"""
+    def q(v): return np.array([[v[0], -v[1], -v[2], -v[3]], [v[1], v[0], -v[3], v[2]], [v[2], v[3], v[0], -v[1]], [v[3], -v[2], v[1], v[0]]])
+    M = np.zeros((8, 8)); M[:4, :4] = M[4:, 4:] = q(a[:4]); M[4:, :4] = q(a[4:]); return M
+
+
+_RK, _LK = _dq_right(_K8), _dq_left(_K8)                                         # x -> x k  and  x -> k x
+
+
+def _dq(T):
+    """the unit dual quaternion of a rigid transform"""
+    R = T; tr = R[0, 0] + R[1, 1] + R[2, 2]
+    if tr > 0:
+        v = math.sqrt(tr + 1.0) * 2; q = [0.25 * v, (R[2, 1] - R[1, 2]) / v, (R[0, 2] - R[2, 0]) / v, (R[1, 0] - R[0, 1]) / v]
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        v = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2; q = [(R[2, 1] - R[1, 2]) / v, 0.25 * v, (R[0, 1] + R[1, 0]) / v, (R[0, 2] + R[2, 0]) / v]
+    elif R[1, 1] > R[2, 2]:
+        v = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2; q = [(R[0, 2] - R[2, 0]) / v, (R[0, 1] + R[1, 0]) / v, 0.25 * v, (R[1, 2] + R[2, 1]) / v]
+    else:
+        v = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2; q = [(R[1, 0] - R[0, 1]) / v, (R[0, 2] + R[2, 0]) / v, (R[1, 2] + R[2, 1]) / v, 0.25 * v]
+    q = np.array(q); return np.concatenate([q, 0.5 * _qmul(np.array([0.0, T[0, 3], T[1, 3], T[2, 3]]), q)])
+
+
+def _link_kind(G):
+    """the axes of two neighbouring joints, the z axis before the link G and the z axis after it: 0 skew, 1 meeting,
+    2 parallel, 3 on one line"""
+    cx, cy = -G[1, 2], G[0, 2]
+    if cx * cx + cy * cy < 1e-18: return 3 if G[0, 3] ** 2 + G[1, 3] ** 2 < 1e-18 else 2
+    d = cx * G[0, 3] + cy * G[1, 3]; ln = math.sqrt(G[0, 3] ** 2 + G[1, 3] ** 2 + G[2, 3] ** 2)
+    return 1 if abs(d) < 1e-9 * max(1.0, ln) else 0
+
+
+def _link_moment(G):
+    """the mutual moment of the two axes that the link G joins: their distance times the sine of their angle"""
+    return abs(-G[1, 2] * G[0, 3] + G[0, 2] * G[1, 3])
+
+
+def _span(V, tol=1e-9):
+    """orthonormal rows that span the rows of V: Gram-Schmidt with the largest remaining row first, each new row
+    orthogonalized twice.  Their number is the rank of V within the relative tolerance tol."""
+    A = np.array(V, float); n = A.shape[1]; n2 = (A * A).sum(1); out = np.zeros((0, n)); top = 0.0
+    while len(out) < n:
+        p = int(np.argmax(n2))
+        if len(out) == 0: top = n2[p]
+        if top == 0 or not n2[p] > tol * tol * top: break
+        b = A[p].copy()
+        for _ in range(2): b -= out.T @ (out @ b)
+        v = b @ b; n2[p] = 0.0
+        if not v > tol * tol * top: continue
+        b /= math.sqrt(v); out = np.vstack([out, b])
+        live = n2 > 0; A[live] -= np.outer(A[live] @ b, b); n2[live] = (A[live] * A[live]).sum(1)
+    return out
+
+
+def _complement(basis):
+    """orthonormal rows orthogonal to the orthonormal rows of basis"""
+    E = np.eye(basis.shape[1])
+    for _ in range(2): E -= (E @ basis.T) @ basis
+    return _span(E, 1e-6)
+
+
+def _group_poses(g1, g6):
+    """The eight dual quaternions  e'_d g1* e'_e g6* e'_f  (row 4d + 2e + f, e' = 1 or -k): what three neighbouring joints
+    can make, g6 being the link between the first two of them and g1 the link between the last two."""
+    v = np.array([g6 * _CONJ8, -(_RK @ (g6 * _CONJ8))])                           # g6* e'_f
+    v = np.stack([v, -(v @ _LK.T)])                                              # e'_e g6* e'_f           [e, f]
+    v = v @ _dq_left(g1 * _CONJ8).T                                              # g1* e'_e g6* e'_f
+    return np.stack([v, -(v @ _LK.T)]).reshape(8, 8)                             # e'_d ...                [d, e, f]
+
+
+def _group_measure(g1, g6):
+    """How far three neighbouring joints are from a special group: the size of the fifth direction of their eight poses
+    relative to the first (0 for a special group, whose poses span four dimensions)."""
+    A = _group_poses(g1, g6); n2 = (A * A).sum(1); top = 0.0
+    for r in range(4):
+        p = int(np.argmax(n2))
+        if r == 0: top = n2[p]
+        if not n2[p] > 0: return 0.0
+        b = A[p] / math.sqrt(n2[p]); n2[p] = -1.0
+        live = n2 >= 0; A[live] -= np.outer(A[live] @ b, b); n2[live] = (A[live] * A[live]).sum(1)
+    return math.sqrt(max(float(n2.max()), 0.0) / top)
+
+
+def _group_special(g1, g6):
+    """whether three neighbouring joints are a special group: their eight poses span exactly four dimensions (the three axes
+    pass through one point, or are all parallel)"""
+    return len(_span(_group_poses(g1, g6))) == 4
+
+
+def _pair_equations(g):
+    """The loop with the links g (dual quaternions) and its joints 5 and 6 eliminated linearly:
+        g6 z1 g1 z2 g2 z3 g3 z4 g4 = lambda z6^-1 g5^-1 z5^-1.
+    The right side spans four dimensions; on their complement the left side gives four equations, multilinear in the
+    half-angle (cos, sin) of the joints 1 .. 4.  Returns C[j, a, b, c, d], the four equations; Bq[j, a, b, c, d], the
+    coordinates of the left side in an orthonormal basis of the span; and Rinv, the inverse of the 4 x 4 matrix of the
+    coordinates of the four generators e'_e g5^-1 e'_f of the span (index 2e + f, e' = 1 or -k).  At a solution, with u the
+    products of the (cos, sin) of the four left joints, Rinv Bq u = lambda (c6 c5, c6 s5, s6 c5, s6 s5).  None if the span
+    is not of dimension four."""
+    c5 = g[4] * _CONJ8; Mv = np.array([c5, -(_RK @ c5), -(_LK @ c5), _LK @ (_RK @ c5)])
+    basis = _span(Mv)
+    if len(basis) != 4: return None
+    N = _complement(basis)
+    if len(N) != 4: return None
+    v = np.array([g[5], _RK @ g[5]])                                             # g6 e_a, e = 1 or k
+    for link in g[:3]:
+        v = v @ _dq_right(link).T; v = np.stack([v, v @ _RK.T], axis=-2)         # ... g e_b
+    L = v @ _dq_right(g[3]).T                                                    # [a, b, c, d, 8]
+    try: Rinv = np.linalg.inv(basis @ Mv.T)
+    except np.linalg.LinAlgError: return None
+    return np.einsum('jn,abcdn->jabcd', N, L), np.einsum('jn,abcdn->jabcd', basis, L), Rinv
+
+
+def _sign(p):
+    s = 1
+    for i in range(len(p)):
+        for j in range(i + 1, len(p)):
+            if p[i] > p[j]: s = -s
+    return s
+
+
+def _dixon_table():
+    """TAB[row, col, subset]: the entry (row, col) of the Dixon matrix of four polynomials that are linear in each of three
+    unknowns x1, x2, x3 is  sum TAB * (4 x 4 minor of their 4 x 8 coefficient matrix, columns in the subset).
+    Rows: x2^i x3^j (index 3i + j, i <= 1, j <= 2); columns: x1^i x2^j (index 2i + j, i <= 2, j <= 1).  The Dixon polynomial is
+        det [ P1(x2, x3), P2(a1, x3), P3(a1, a2), P0(a1, a2) ],
+    P1 = coefficient of x1, P2 = coefficient of x2 at x1 = a1, P3 = coefficient of x3 at (a1, a2), P0 the value at
+    (a1, a2, 0); it vanishes when (x1, x2, x3) or (a1, a2, a3) is a common root."""
+    subsets = list(itertools.combinations(range(8), 4)); where = {t: i for i, t in enumerate(subsets)}; full = {}
+    for b, c, a1, c1, a2, b2, a3, b3 in itertools.product((0, 1), repeat=8):
+        vec = (4 + 2 * b + c, 4 * a1 + 2 + c1, 4 * a2 + 2 * b2 + 1, 4 * a3 + 2 * b3)
+        if len(set(vec)) < 4: continue
+        key = (b, c + c1, a1 + a2 + a3, b2 + b3, where[tuple(sorted(vec))]); full[key] = full.get(key, 0) + _sign(vec)
+    TAB = np.zeros((6, 6, len(subsets)))
+    for (i2, i3, j1, j2, t), v in full.items():
+        if v: TAB[3 * i2 + i3, 2 * j1 + j2, t] = v
+    return np.array(subsets), TAB
+
+
+_SUB, _TAB = _dixon_table()
+_PICK = np.array(list(itertools.product((0, 1), repeat=4))); _DEG = _PICK.sum(1)   # 16 x 4: each column taken from the constant or the linear part
+
+
+def _dixon(C, hidden):
+    """D[m], m = 0 .. 4: the 6 x 6 Dixon matrix is  sum D[m] x^m,  x = tan(q / 2) of the hidden joint (0 or 3 among the four
+    left joints); the three other joints, in their order, are the unknowns x1, x2, x3 of the table."""
+    Cp = np.moveaxis(C, 1 + hidden, -1).reshape(4, 8, 2)                         # [equation, 4a + 2b + c, power of x]
+    mats = Cp[:, _SUB, :][:, :, np.arange(4)[None, :], _PICK].transpose(1, 2, 0, 3)          # 70 x 16 x 4 x 4
+    dets = np.linalg.det(mats); PI = np.stack([dets[:, _DEG == m].sum(1) for m in range(5)], 1)
+    return np.einsum('rcs,sm->mrc', _TAB, PI)
+
+
+def _dixon_roots(D, root_tol=2e-3):
+    """The real roots of the hidden angle from the Dixon matrix D.  The hidden angle is turned by the one of four angles
+    that gives the best conditioned leading matrix; with X[m] = L^-1 D'[m] the roots are the eigenvalues of the companion
+    matrix of  x^4 + X3 x^3 + X2 x^2 + X1 x + X0.  Its eigenvalues +-i (four times each) belong to no solution; their
+    invariant subspace is [y; -y], y in the null space of K = [[E, F], [F, -E]], E = I + X0 - X2, F = X1 - X3 (rank 4).
+    With an orthonormal basis Yp of the rows of K, the companion matrix restricted to the complement
+    [[I, Yp'], [I, -Yp']] / sqrt(2) is 16 x 16.  Returns the angles (roots closer than 1e-9 once) and the number of
+    eigenvalues that count as real, -1 if one is too close to tell (as in roots_q4_16); None if the matrix is not fit for
+    this target (condition number above the limit, or the roots +-i cannot be removed)."""
+    best = None
+    for d in _DELTAS:
+        t = math.tan(d / 2); L = D[4] - t * (D[3] - t * (D[2] - t * (D[1] - t * D[0])))
+        try: Li = np.linalg.inv(L)
+        except np.linalg.LinAlgError: continue
+        cn = np.abs(L).sum(0).max() * np.abs(Li).sum(0).max()
+        if best is None or cn < best[0]: best = (cn, t, d, Li)
+        if cn < 1e3: break
+    if best is None or not best[0] <= _DIXON_LIMIT: return None
+    cn, t, d, Li = best; P = np.polynomial.polynomial; Dr = np.zeros((5, 6, 6))
+    for m in range(5):                                                           # D((x' + t) / (1 - t x')) (1 - t x')^4
+        c = P.polymul(P.polypow([t, 1.0], m), P.polypow([1.0, -t], 4 - m))
+        for j in range(len(c)): Dr[j] += c[j] * D[m]
+    X0, X1, X2, X3 = (Li @ Dr[j] for j in range(4)); I6, O6 = np.eye(6), np.zeros((6, 6))
+    E, F = I6 + X0 - X2, X1 - X3; G = np.hstack([E, F])
+    sv, Vh = np.linalg.svd(np.vstack([G, np.hstack([F, -E])]))[1:]
+    if not (sv[3] > 1e-8 * sv[0] and sv[4] < 1e-8 * sv[0]): return None          # the roots +-i are not four times each
+    Yp = Vh[:4].T
+    S1 = np.block([[O6, 2 * I6], [I6 - X0 - X2, -X1 - X3]]); S3 = np.block([[O6, O6], [I6 + X0 + X2, X1 + X3]])
+    S4 = np.block([[O6, 2 * I6], [-I6 + X0 - X2, X1 - X3]])
+    A = 0.5 * np.vstack([np.hstack([S1, np.vstack([np.zeros((6, 4)), -G @ Yp])]), np.hstack([Yp.T @ S3, Yp.T @ S4 @ Yp])])
+    z = np.linalg.eigvals(A); x, y = z.real, z.imag; im = 2 * np.abs(y) / (1 + x * x + y * y)
+    slack = 4 * cn * math.sqrt(_EPS); real = im <= root_tol
+    nreal = -1 if ((im > root_tol) & (im <= root_tol + slack)).any() else int(real.sum())
+    th = np.sort(_wrap(d + 2 * np.arctan(x[real])))
+    return (th[np.r_[True, np.diff(th) > 1e-9]] if len(th) else th), nreal
+
+
+def _split(P, R):
+    """The two arrays a P + b R that are products, for 3 x 2 arrays P and R of unit norm (rows: the factor of length three,
+    (c^2, c s, s^2) of one joint; columns: the factor of length two, (c, s) of another).  For a product the 2 x 2 minors
+    vanish, and so does  x1j^2 - x0j x2j  in each column: quadratics in (a, b) with the same two roots; the one with the
+    largest coefficients is solved.  None if there are no two separate products."""
+    quad = []
+    for i, k in ((0, 1), (0, 2), (1, 2)):
+        quad.append((P[i, 0] * P[k, 1] - P[i, 1] * P[k, 0], P[i, 0] * R[k, 1] + R[i, 0] * P[k, 1] - P[i, 1] * R[k, 0] - R[i, 1] * P[k, 0],
+                     R[i, 0] * R[k, 1] - R[i, 1] * R[k, 0]))
+    for j in (0, 1):
+        quad.append((P[1, j] ** 2 - P[0, j] * P[2, j], 2 * P[1, j] * R[1, j] - P[0, j] * R[2, j] - R[0, j] * P[2, j], R[1, j] ** 2 - R[0, j] * R[2, j]))
+    A, B, C = max(quad, key=lambda c: max(abs(c[0]), abs(c[1]), abs(c[2]))); size = max(abs(A), abs(B), abs(C)); disc = B * B - 4 * A * C
+    if not (size > 1e-8 and disc > 1e-10 * size * size): return None
+    w = -0.5 * (B + (math.sqrt(disc) if B >= 0 else -math.sqrt(disc))); out = [w * P + A * R, C * P + w * R]
+    for X in out:                                                               # each is a product by every one of the conditions
+        worst = max([abs(X[i, 0] * X[k, 1] - X[i, 1] * X[k, 0]) for i, k in ((0, 1), (0, 2), (1, 2))] + [abs(X[1, j] ** 2 - X[0, j] * X[2, j]) for j in (0, 1)])
+        if not worst < 1e-6 * (X * X).sum(): return None
+    return out
+
+
+def _dixon_read(lp, ths, tol=1e-6):
+    """The solutions at the roots ths of the hidden angle, read from the Dixon matrix there (lp: what _dixon_loop keeps).  At
+    a solution the monomials x2^i x3^j are a left null vector of the matrix and the monomials x1^i x2^j a right one.  At a
+    simple root each is unique, and the two give the three angles.  At a root that two solutions share the matrix has rank
+    4: the null vectors of each side span two dimensions, and the two vectors of the form of the monomials in that span
+    are the two solutions (_split); a right and a left one belong together if they give the same angle of the middle joint
+    and solve the four equations.  The left side of the loop is then known, and its coordinates in the span of the right
+    side are lambda (c6 c5, c6 s5, s6 c5, s6 s5): the two eliminated angles.  The matrices of all roots are decomposed
+    in one call.  Returns, for each root, the list of the solutions read (six angles in the order of the joints of the
+    loop): one, two, or none if the matrix has neither rank there or what is read does not solve the four equations to tol."""
+    ths = np.atleast_1d(np.asarray(ths, float)); ch, sh = np.cos(ths / 2), np.sin(ths / 2); D = lp['D']
+    pw = np.stack([ch ** 4, ch ** 3 * sh, ch * ch * sh * sh, ch * sh ** 3, sh ** 4])
+    Us, svs, Vhs = np.linalg.svd(np.einsum('mn,mij->nij', pw, D))
+    a3 = lambda r: 2 * (math.atan2(r[1], r[0]) if abs(r[0]) >= abs(r[2]) else math.atan2(r[2], r[1]))    # (c^2, c s, s^2) up to a factor
+
+    def angles(X):                                                              # 3 x 2: the joint of the rows, the joint of the columns
+        i = int(np.argmax((X * X).sum(1))); return a3(X[:, int(np.argmax((X * X).sum(0)))]), 2 * math.atan2(X[i, 1], X[i, 0])
+
+    def finish(th, qa, qb, qc):
+        q = [qa, qb, qc]; q.insert(lp['hidden'], th); u = [np.array([math.cos(x / 2), math.sin(x / 2)]) for x in q]
+        if not np.abs(np.einsum('jabcd,a,b,c,d->j', lp['C'], *u)).max() < tol: return None
+        m = lp['Rinv'] @ np.einsum('jabcd,a,b,c,d->j', lp['Bq'], *u)              # (c6, s6) x (c5, s5), index 2e + f
+        if not abs(m[0] * m[3] - m[1] * m[2]) < 1e-4 * (m @ m): return None
+        q6 = 2 * (math.atan2(m[2], m[0]) if m[0] ** 2 + m[2] ** 2 >= m[1] ** 2 + m[3] ** 2 else math.atan2(m[3], m[1]))
+        q5 = 2 * (math.atan2(m[1], m[0]) if m[0] ** 2 + m[1] ** 2 >= m[2] ** 2 + m[3] ** 2 else math.atan2(m[3], m[2]))
+        return q + [q5, q6]
+
+    out = []
+    for th, U, sv, Vh in zip(ths, Us, svs, Vhs):
+        got = []
+        if sv[4] > 1e-9 * sv[0] and sv[5] < 1e-4 * sv[4]:                          # rank 5: one solution
+            qa, qb2 = angles(Vh[5].reshape(3, 2)); qc, qb = angles(U[:, 5].reshape(2, 3).T)
+            if abs(_wrap(qb - qb2)) < 1e-3:
+                q = finish(th, qa, qb, qc)
+                if q is not None: got = [q]
+        elif sv[3] > 1e-9 * sv[0] and sv[4] < 1e-4 * sv[3]:                        # rank 4: two solutions share the root
+            vs = _split(Vh[4].reshape(3, 2), Vh[5].reshape(3, 2)); ws = _split(U[:, 4].reshape(2, 3).T, U[:, 5].reshape(2, 3).T)
+            if vs is not None and ws is not None:
+                R = [angles(X) for X in vs]; Lf = [angles(X) for X in ws]
+                for qa, qb2 in R:
+                    for qc, qb in Lf:
+                        q = finish(th, qa, qb, qc) if abs(_wrap(qb - qb2)) < 1e-3 else None
+                        if q is not None: got.append(q)
+                if len(got) != 2: got = []                                          # the pairs are not told apart
+        out.append(got)
+    return out
+
+
 class UfcaIK:
     def __init__(self, B, Fs, tol=1e-12, kept=None, seed=0, limits=None, *, include_near_singular=True):
         """kept: None (choose automatically) or the index k of a kept triple, joints (k+3, k+4, k+5) counted cyclically;
@@ -553,7 +855,18 @@ class UfcaIK:
             G = self._Fu[k:5] + [None] + self._Fu[:k]; Gi = self._Fi[k:5] + [None] + self._Fi[:k]
             self._L[k] = (_left_A(G) if k not in (1, 2, 3) else None, _left_B(Gi) if k not in (2, 3, 4) else None)
         self._kept, self._free, self._seed = kept, kept is None, seed  # free: the set of retained joints is chosen per target
-        self._np, self._nf, self._stale = [0] * 6, [0] * 6, 0           # passes and failures of the 16 x 16 problem of each set
+        self._np, self._nf, self._stale = [0] * 6, [0] * 6, 0           # passes and failures of each set
+        # The geometry of the links that decides how a target is solved.  Pair p: the joints p + 1 and p + 2, p = 0 .. 4.
+        # Group g: the joints g + 1, g + 2, g + 3, g = 0 .. 3.  The pair of the joints 6 and 1 and the groups that hold it
+        # depend on the target.
+        self._gF = [_dq(F) for F in self._Fu]
+        self._pair_kind = [_link_kind(F) for F in self._Fu[:5]]         # 0 skew, 1 meeting, 2 parallel, 3 on one line
+        self._pair_mu = [0.0 if kd else _link_moment(F) for kd, F in zip(self._pair_kind, self._Fu[:5])]
+        self._group_tau = [_group_measure(self._gF[g + 1], self._gF[g]) for g in range(4)]
+        # set k = 1 .. 4, whose eliminated joints k, k + 1, k + 2 the target does not enter: they are a special group
+        self._special = [False] + [bool(self._pair_kind[k - 1] and self._pair_kind[k] and _group_special(self._gF[k], self._gF[k - 1]))
+                                   for k in range(1, 5)] + [False]
+        self._any_special = any(self._special)
 
     @classmethod
     def from_dh(cls, *a, limits=None, include_near_singular=True, **k):
@@ -600,8 +913,9 @@ class UfcaIK:
         target sits in G[5 - k]"""
         return self._Fu[k:5] + [self._Fu[5] @ np.linalg.inv(self._unit(T)) @ self._Bu] + self._Fu[:k]
 
-    # Nothing is tested at construction.  For a target, the 16 x 16 problem of ONE set of retained joints is tried first; the
-    # other sets follow only if that set is not certified (step 7).  Which set is tried first is decided from the passes and
+    # Nothing is tested at construction beyond the geometry of the links.  For a target, ONE set of retained joints is solved
+    # first, from a Dixon loop if one of its two can be used (step B) and from its eight equations otherwise; the other
+    # sets follow only if that set is not certified (step 7).  Which set is tried first is decided from the passes and
     # failures that the solves have counted (old counts fade), so a set that keeps failing gives way to the next one.  A pass
     # is counted for the set that is certified, a failure for the set tried first if another one is certified.  A target for
     # which no set is certified, one with a continuum of solutions for example, is not counted: it can make the problem of a
@@ -611,12 +925,12 @@ class UfcaIK:
         """a set qualifies unless it has failed twice or more and in more than one eighth of its counted tries"""
         f, n = self._nf[k], self._nf[k] + self._np[k]; return not (f >= 2 and f * 8 > n)
 
-    def _first_set(self, solving=False):
-        """the set whose 16 x 16 problem is tried: the first one in _ORDER that qualifies; if none does, the one with the
-        smallest share of failures if that share is below one half, else None (no set is preferred: all six are tried in
-        their order)"""
+    def _first_set(self, solving=False, order=_ORDER):
+        """the set that is solved first: the first one in the order (see _set_order) that qualifies; if none does, the one
+        with the smallest share of failures if that share is below one half, else None (no set is preferred: all six are
+        tried in their order)"""
         best, share = None, 0.5
-        for k in _ORDER:
+        for k in order:
             if self._qualifies(k): return k
             f = self._nf[k] / (self._nf[k] + self._np[k])
             if f < share: best, share = k, f
@@ -644,8 +958,9 @@ class UfcaIK:
         counted, and the three targets are tried once."""
         if not self._free: return
         Ts = None; skipped = [0] * 6                                    # tries of a set that were not counted
+        order = self._set_order(0, not self._any_special)               # random targets: the axes of joints 6 and 1 are skew
         for _ in range(18):
-            k = self._first_set()
+            k = self._first_set(False, order)
             if k is None: return
             n = self._np[k] + self._nf[k]
             if n >= 3: return
@@ -660,13 +975,155 @@ class UfcaIK:
         """the sets of retained joints that qualify at present, in the order in which they would be tried (the first one is
         tried by the next solve); makes the first counts if there are none"""
         if not self._free: return [self._kept]
-        self.settle(); good = [k for k in _ORDER if self._qualifies(k)]
-        return good if good else ([self._first_set()] if self._first_set() is not None else [])
+        self.settle(); order = self._set_order(0, not self._any_special); good = [k for k in order if self._qualifies(k)]
+        return good if good else ([self._first_set(False, order)] if self._first_set(False, order) is not None else [])
 
     @property
     def counts(self):
-        """passes and failures of the 16 x 16 problem of each of the six sets, as counted so far"""
+        """passes and failures of each of the six sets, as counted so far"""
         return list(self._np), list(self._nf)
+
+    # ------------------------------------------------------------------ steps A and B: special groups, skew pairs
+    def _target_class(self, T):
+        """The axis of joint 6, which the target fixes, against the axis of joint 1: 0 skew, 1 the axes meet, 2 parallel,
+        3 on one line; and their mutual moment (distance times the sine of their angle, lengths in units of the arm)."""
+        G = self._Fu[5] @ np.linalg.inv(self._unit(T)) @ self._Bu; cx, cy = -G[1, 2], G[0, 2]
+        if cx * cx + cy * cy < 1e-18: return (3 if G[0, 3] ** 2 + G[1, 3] ** 2 < 1e-18 else 2), 0.0
+        d = cx * G[0, 3] + cy * G[1, 3]; ln = math.sqrt(G[0, 3] ** 2 + G[1, 3] ** 2 + G[2, 3] ** 2)
+        return (1 if abs(d) < 1e-9 * max(1.0, ln) else 0), abs(d)
+
+    def _dixon_usable(self, j, alt, cls):
+        """Whether the hidden angle of set j can come from the Dixon matrix of its loop alt.  The hidden joint of set j is
+        the fourth joint of the loop that starts as the set does (alt = 0) and the first joint of the loop that starts
+        three joints later (alt = 1); each loop eliminates its last two joints.  A Dixon matrix is singular for every
+        angle if that pair is coplanar or the three unknown joints of the loop (the left joints other than the hidden one)
+        are a special group, and badly conditioned near these cases: the pair must have a mutual moment of at least
+        _FIT_MIN, and the three unknown joints, if the target does not enter them, must be at least that far from a
+        special group.  The pair of the joints 6 and 1 is joined by the target: cls is the class of the target, 0 for skew
+        axes, and 4 if they are skew but closer to coplanar than _FIT_MIN."""
+        p = ((j + 3 if alt else j) + 4) % 6; g = (j + 4) % 6 if alt else j
+        skew = cls == 0 if p == 5 else self._pair_mu[p] >= _FIT_MIN
+        return skew and (g > 3 or self._group_tau[g] >= _FIT_MIN)
+
+    def _dixon_possible(self, j, cls):
+        return self._dixon_usable(j, 0, cls) or self._dixon_usable(j, 1, cls)
+
+    def _set_order(self, cls, dixon):
+        """the sets in the order in which they are tried for a target of class cls: first those whose hidden angle can come
+        from a Dixon matrix (if dixon is set), then the others, each part in the order _ORDER"""
+        first = [k for k in _ORDER if dixon and self._dixon_possible(k, cls)]
+        return first + [k for k in _ORDER if k not in first]
+
+    def _group_solve(self, T, k):
+        """Step A.  The set k if its three eliminated joints are a special group.  With N the complement of the span of
+        the group and the kept joints 3, 4, 5,
+            N ( g2 z3 g3 z4 g4 z5 g5 ) = 0 :   four equations, linear in (cos, sin) of half of each kept angle.
+        With the middle angle hidden,  K(q4) m = 0,  K = K0 cos(q4/2) + K1 sin(q4/2)  4 x 4,  m = (c3 c5, c3 s5, s3 c5, s3 s5).
+        The roots are at most four; the outer angles come from the null vector, which is a product (two solutions that
+        share the hidden angle are the two products in a null space of dimension two), and the eliminated joints from
+        complete().  Anything uncertain rejects the result.  Returns None if the group is not special, False if the result
+        is rejected, else a dictionary: S (the solutions), k, roots, degree."""
+        G = self.chain(k, T); g = [_dq(x) for x in G]
+        basis = _span(_group_poses(g[0], g[5]))
+        if len(basis) != 4: return None
+        N = _complement(basis)
+        if len(N) != 4: return None
+        v = np.array([g[1], _RK @ g[1]]) @ _dq_right(g[2]).T                               # g2 e_a g3, e = 1 or k   [a]
+        v = np.stack([v, v @ _RK.T], axis=1) @ _dq_right(g[3]).T                           # ... e_b g4              [a, b]
+        v = np.stack([v, v @ _RK.T], axis=2) @ _dq_right(g[4]).T                           # ... e_c g5              [a, b, c]
+        K = np.einsum('jn,abcn->bjac', N, v).reshape(2, 4, 4)                              # K0, K1; columns 2a + c
+        # K(q* + 2 psi) = A cos(psi) + B sin(psi),  A = K(q*),  B = K(q* + pi):  tan(psi) = -eig(B^-1 A)
+        best = None
+        for d in _DELTAS:
+            c, sn = math.cos(d / 2), math.sin(d / 2); Bm = -K[0] * sn + K[1] * c
+            try: Bi = np.linalg.inv(Bm)
+            except np.linalg.LinAlgError: continue
+            cn = np.abs(Bm).sum(0).max() * np.abs(Bi).sum(0).max()
+            if best is None or cn < best[0]: best = (cn, d, -Bi @ (K[0] * c + K[1] * sn))
+            if cn < 1e3: break
+        if best is None or not best[0] <= 1e7: return False
+        cn, d, Mx = best; lam = np.linalg.eigvals(Mx); x, y = lam.real, lam.imag
+        im = 2 * np.abs(y) / (1 + x * x + y * y)
+        if ((im > 2e-3) & (im <= 2e-3 + 4 * cn * math.sqrt(_EPS))).any(): return False     # real or not: undecided
+        degree = 2 if ((np.abs(x) < 1e-6) & (np.abs(np.abs(y) - 1) < 1e-6)).sum() >= 2 else 4   # two roots at +-i: no solution there
+        th = np.sort(_wrap(d + 2 * np.arctan(x[im <= 2e-3])))
+        if len(th) > 1 and th[0] + 2 * np.pi - th[-1] <= 1e-9: th = np.r_[th[-1] - 2 * np.pi, th[:-1]]   # two roots across the cut at pi
+        cand = []; W = np.linalg.inv(G[5]); r = 0
+        while r < len(th):
+            # Roots closer than 1e-9 are one root.  Two solutions can share it: the matrix then has a null space of dimension
+            # two, and the products in it are the two roots of a quadratic.
+            e = r + 1
+            while e < len(th) and th[e] - th[e - 1] <= 1e-9: e += 1
+            mult = e - r
+            if mult > 2: return False
+            tq = 0.5 * (th[r] + th[r + 1]) if mult == 2 else th[r]
+            _, sv, Vh = np.linalg.svd(K[0] * math.cos(tq / 2) + K[1] * math.sin(tq / 2))
+            if not sv[3 - mult] > 1e-7 * sv[0]: return False            # more solutions share this angle than it has roots
+            if not sv[4 - mult] < 1e-6 * sv[0]: return False            # the root is not accurate
+            p = Vh[3]; ms = []
+            if mult == 1:
+                if not abs(p[0] * p[3] - p[1] * p[2]) < 1e-6 * (p @ p): return False       # not a product
+                ms = [p]
+            else:                                                       # alpha p + beta q is a product
+                q = Vh[2]; dp, dq = p[0] * p[3] - p[1] * p[2], q[0] * q[3] - q[1] * q[2]
+                b = p[0] * q[3] + q[0] * p[3] - p[1] * q[2] - q[1] * p[2]; disc = b * b - 4 * dp * dq
+                if abs(disc) <= 1e-10 * (p @ p) * (q @ q): return False                   # the two products coincide or nearly
+                if disc > 0:
+                    w = -0.5 * (b + (math.sqrt(disc) if b >= 0 else -math.sqrt(disc))); ms = [w * p + dp * q, dq * p + w * q]
+            for m in ms:
+                t3 = 2 * (math.atan2(m[2], m[0]) if m[0] ** 2 + m[2] ** 2 >= m[1] ** 2 + m[3] ** 2 else math.atan2(m[3], m[1]))
+                t5 = 2 * (math.atan2(m[1], m[0]) if m[0] ** 2 + m[1] ** 2 >= m[2] ** 2 + m[3] ** 2 else math.atan2(m[3], m[2]))
+                if len(cand) + 2 > 64: return False
+                self._continuum = False; cand += self.complete(G, W, t3, float(_wrap(tq)), t5)
+                if self._continuum:
+                    self._continuum = False; return False
+            r = e
+        if not cand or len(cand) > 32: return False
+        Q = np.empty((len(cand), 6)); Q[:, list(range(k, 6)) + list(range(k))] = np.array(cand)
+        Fs, B, Tu = self._Fu, self._Bu, self._unit(T)
+        Q = _polish_batch(Q, Fs, B, Tu); res = np.abs(_pose_res_batch(Q, Fs, B, Tu)).max(1); slow = res >= 1e-12
+        if slow.any():
+            Q[slow] = _polish_batch(Q[slow], Fs, B, Tu, iters=24); res = np.abs(_pose_res_batch(Q, Fs, B, Tu)).max(1)
+        if not (res < self.tol).all(): return False
+        sv = np.linalg.svd(_res_jac_batch(Q, Fs, B, Tu)[1], compute_uv=False)
+        if (sv[:, -1] < 1e-7 * sv[:, 0]).any() or _near_singular_mask(Q, Fs, B).any(): return False
+        Q = _wrap(Q)
+        for i in range(1, len(Q)):
+            if ((_wrap(Q[:i] - Q[i]) ** 2).sum(1) < 1e-10).any(): return False
+        return dict(S=Q, k=k, roots=len(th), degree=degree)
+
+    def _dixon_loop(self, T, j, cls):
+        """the roots of the hidden angle of set j by the Dixon matrix of one of its two loops, the number of eigenvalues
+        that count as real, and what the loop keeps for reading the solutions; None if no loop can be used or the matrix
+        is not fit for this target"""
+        for alt in (0, 1):
+            if not self._dixon_usable(j, alt, cls): continue
+            L = (j + 3) % 6 if alt else j; hidden = 0 if alt else 3
+            pe = _pair_equations([_dq(x) for x in self.chain(L, T)])
+            if pe is None: continue
+            D = _dixon(pe[0], hidden); r = _dixon_roots(D)
+            if r is not None: return r[0], r[1], dict(L=L, hidden=hidden, C=pe[0], Bq=pe[1], Rinv=pe[2], D=D)
+        return None
+
+    def _set_dixon(self, T, j, cls):
+        """Step B.  The set j solved from a Dixon loop: a dictionary as that of _set16 (rows is 4, the four equations of the
+        loop, unless a root had to be read from the eight equations), or None if no loop can be used for this target.  At
+        each root the other angles are read from the null vectors of the Dixon matrix (one solution, or two that share
+        the root); a root at which this does not apply is read from the eight equations of the set, built only then."""
+        r = self._dixon_loop(T, j, cls)
+        if r is None: return None
+        th4, nreal, lp = r; self._continuum = False; G = R = W = None; cand = []
+        for t4, read in zip(th4, _dixon_read(lp, th4)):
+            for ql in read:
+                q = np.empty(6); q[(lp['L'] + np.arange(6)) % 6] = ql; cand.append(q)
+            if read: continue
+            if R is None:
+                G = self.chain(j, T); R, W = self.equations(G, j)
+            for t3, t5 in self.read_q3q5(R, t4):
+                for c in self.complete(G, W, t3, t4, t5):
+                    q = np.empty(6); q[(j + np.arange(6)) % 6] = c; cand.append(q)
+        S = self.refine(np.array(cand), T) if cand else np.zeros((0, 6))
+        return dict(k=j, R=R, rows=4 if R is None else len(R), th4=th4, S=S, certified=len(S) == nreal, continuum=self._continuum)
 
     # ------------------------------------------------------------------ step 1: the merged equations
     def equations(self, G, k=None):
@@ -846,7 +1303,7 @@ class UfcaIK:
     def ik(self, T, info=None, *, include_near_singular=None):
         """include_near_singular: True or False for this target; None takes the value given at construction."""
         include = self.include_near_singular if include_near_singular is None else include_near_singular
-        return self._solve(_target(T), info, self._first_set(True) if self._free else self._kept, include)
+        return self._solve(_target(T), info, None if self._free else self._kept, include, _pick=self._free)
 
     def ik_with_curves(self, T, *, step=0.06, whole=True, info=None, include_near_singular=None):
         """Q, curves: the solutions of a target that may have infinitely many.
@@ -862,19 +1319,29 @@ class UfcaIK:
         rows of Q, as in ik, and closed: for each array, whether it is a whole closed curve.
         include_near_singular=False leaves the near-singular rows of Q out; the curves are not changed.
 
+        The target is first solved as ik solves it.  If that solve certifies the target as regular and none of its rows
+        is near singular, the target has no curve.  Otherwise the curves are searched for: the target is solved again by
+        the eight equations, whose elimination the search observes.  Unless the search finds a curve, an undecided
+        posture or a solution that ik has not, Q and the entries of info are those of ik.
+
         The search for the curves is numerical.  A curve is returned when the target is degenerate to rounding (about
         1e-13), and it is not guaranteed that every curve is found.  This implementation follows each curve step by step.
         """
         if __package__:
             from ._curve_numpy import solve
-            from ._curves import TRACE_STEP, finish, validate
+            from ._curves import TRACE_STEP, as_ik, covered, finish, validate
         else:  # used directly from a source checkout
             from _curve_numpy import solve
-            from _curves import TRACE_STEP, finish, validate
+            from _curves import TRACE_STEP, as_ik, covered, finish, validate
         T, step = validate(T, step)
-        points, curves, undecided, regular, path = solve(self, T, step * TRACE_STEP)
-        return finish(self, T, points, curves, undecided, step, whole, info, include_near_singular, regular, path,
-                      self.limits, self._order)
+        plain = {}
+        Q = self._solve(T, plain, None if self._free else self._kept, _pick=self._free)
+        if not plain['regular'] or plain['near_singular']:
+            points, curves, undecided, regular, path = solve(self, T, step * TRACE_STEP)
+            if curves or len(undecided) or not covered(points, Q):
+                return finish(self, T, points, curves, undecided, step, whole, info, include_near_singular, regular, path,
+                              self.limits, self._order)
+        return as_ik(Q, plain, whole, self.include_near_singular if include_near_singular is None else include_near_singular, info)
 
     def _set16(self, T, k, _curves=None):
         """The 16 x 16 problem of the set k of retained joints alone.  None if it fails the rank test.  Otherwise a
@@ -894,7 +1361,7 @@ class UfcaIK:
         if cand:
             Q = np.empty((len(cand), 6)); Q[:, list(range(k, 6)) + list(range(k))] = np.array(cand)  # back to the original numbering
             S = self.refine(Q, T) if _curves is None else self.refine(Q, T, _curves=_curves)
-        return dict(k=k, R=R, th4=th4, S=S, certified=len(S) == nreal, continuum=self._continuum)
+        return dict(k=k, R=R, rows=len(R), th4=th4, S=S, certified=len(S) == nreal, continuum=self._continuum)
 
     def _set24(self, T, k, _curves=None):
         """The 24 x 24 problem of the set k alone: a dictionary as that of _set16, with ok (the problem passes its test)
@@ -912,7 +1379,7 @@ class UfcaIK:
         if cand:
             Q = np.empty((len(cand), 6)); Q[:, list(range(k, 6)) + list(range(k))] = np.array(cand)
             S = self.refine(Q, T) if _curves is None else self.refine(Q, T, _curves=_curves)
-        return dict(k=k, R=R, th4=th4, S=S, ok=ok, continuum=self._continuum)
+        return dict(k=k, R=R, rows=len(R), th4=th4, S=S, ok=ok, continuum=self._continuum)
 
     def _merge(self, S, more, T):
         """S with the rows of more that it does not have, and whether a row was added.  A row is new if no row of S
@@ -942,67 +1409,98 @@ class UfcaIK:
             if cn < 1e7: break
         return best[1]
 
-    def _solve(self, T, info, k, include=True, *, _curves=None, _others=True):
-        """T: the target; k: the set whose 16 x 16 problem is tried first (None: no set is given).  _others=False: no
-        other set is tried (settle).  _curves: the curve search observes one problem of the solve, the 16 x 16 problem of
-        the given set, or the 24 x 24 problem of the fallback if the given set fails the rank test."""
-        self._continuum = False; free = self._free and _others
-        first = cert = None; pool = np.zeros((0, 6)); failed = False; solved = 0
-        good = [j for j in _ORDER if j != k and self._qualifies(j)]
-        rest = good + [j for j in _ORDER if j != k and j not in good]
-        # Step 7.  The sets are tried in their order, the given one first, until one is certified.
-        for j in ([k] if k is not None else []) + (rest if free else []):
-            r = self._set16(T, j, _curves if j == k else None)
-            if r is None:
-                if j == k: failed = True
-                continue
-            solved += 1
-            if first is None: first = r
-            if r['certified']: cert = r; break
-            pool, _ = self._merge(pool, r['S'], T)
-        unsolved = failed or k is None                                  # the given set has not been solved
-        if cert is not None:
-            # A row that an earlier set has found and the certified set has not is kept, and the target is then not
-            # reported as regular.
-            S, disagree = self._merge(cert['S'], pool, T)
-            kk, R, th4, path = cert['k'], cert['R'], cert['th4'], 16
-            continuum = cert['continuum']; regular = not continuum and not disagree
-            if _curves is not None and free and unsolved:
-                self._set24(T, self._best24(T, k, failed), _curves); solved += 1     # observed only: its solutions are not used
-        elif free:
-            # No set is certified, and the target is not reported as regular.  If the given set fails the rank test, the
-            # 24 x 24 problem that the fallback chooses is solved too.  If no 16 x 16 problem passes the rank test, so
-            # are the 24 x 24 problems of the five other sets.  All solutions are returned together.
-            path = 16
-            if unsolved:
-                r = self._set24(T, self._best24(T, k, failed), _curves); solved += 1
-                pool, _ = self._merge(pool, r['S'], T)
-                if first is None:
-                    path, first = 24, r
-                    for j in ([k] if k is not None else []) + rest:
-                        if j != r['k']: pool, _ = self._merge(pool, self._set24(T, j)['S'], T); solved += 1
-            S, kk, R, th4, regular, continuum = pool, first['k'], first['R'], first['th4'], False, first['continuum']
-        elif first is not None:
-            # One set only may be used (kept=k, or settle), and it is not certified.
-            S, kk, R, th4, path, regular, continuum = pool, first['k'], first['R'], first['th4'], 16, False, first['continuum']
+    def _solve(self, T, info, k, include=True, *, _curves=None, _others=True, _pick=False):
+        """T: the target; k: the set that is solved first (None: no set is given).  _pick: an ordinary solve that leaves
+        the choice to the solver: a special group is looked for first (step A), and the set is chosen here from the counts.
+        _others=False: no other set is tried (settle).  _curves: the curve search observes one problem of the solve, the
+        16 x 16 problem of the given set, or the 24 x 24 problem of the fallback if the given set fails the rank test; it
+        reads the eight equations only, so steps A and B are left out for it."""
+        self._continuum = False; free = self._free and _others; plain = _curves is None
+        cls, mu = self._target_class(T)
+        dcls = 4 if cls == 0 and mu < _FIT_MIN else cls                 # for the Dixon loops: the pair 6-1 skew, but not far enough from coplanar
+        group = None; special = False
+        if _pick and plain:
+            # Step A.  For the sets 1 .. 4 the arm alone decides whether the eliminated joints are a special group (found
+            # at construction); for the sets 0 and 5 the target joins the joints 6 and 1, and the group can be special only
+            # if these two axes are coplanar and so are those of the other pair of the group.
+            for j in _ORDER:
+                if 1 <= j <= 4:
+                    if not self._special[j]: continue
+                elif cls == 0 or self._pair_kind[0 if j == 0 else 4] == 0: continue
+                r = self._group_solve(T, j)
+                if r is None: continue
+                special = True
+                if r:
+                    group = r; break
+        if group is not None:
+            S, kk, rows, nroots, path, regular = group['S'], group['k'], 4, group['roots'], group['degree'], True
         else:
-            # One set only may be used, and its 16 x 16 problem fails the rank test: the 24 x 24 path.
-            r = self._set24(T, self._best24(T, k, failed), _curves); solved += 1
-            S, kk, R, th4, path, continuum = r['S'], r['k'], r['R'], r['th4'], 24, r['continuum']
-            regular = r['ok'] and not continuum
-        self._continuum = continuum
-        if _curves is not None and solved > 1:
-            _curves['clear_points'] = False                             # the rows are not those of the observed problem alone
-        # What the target says about the sets is counted only when it is clear: a pass for the set that is certified, a
-        # failure for the given set if another one is certified (or, when no other set may be tried, if the target is
-        # regular by the 24 x 24 path).  A degenerate target says nothing about the set that was tried.
-        if self._free:
+            # With a special group the problem has fewer than 16 solutions.  The other roots of a Dixon matrix then belong
+            # to no solution, and the count of real roots cannot certify a set: step B is used only where no group is special.
+            use_dixon = plain and not self._any_special and not special
+            order = self._set_order(dcls, use_dixon)
+            if _pick: k = self._first_set(True, order)
+            first = cert = None; pool = np.zeros((0, 6)); failed = False; solved = 0
+            good = [j for j in order if j != k and self._qualifies(j)]
+            rest = good + [j for j in order if j != k and j not in good]
+            # Step 7.  The sets are tried in their order, the given one first, until one is certified.  The hidden angle of a
+            # set comes from a Dixon loop if one can be used and its matrix is fit for this target (step B), otherwise from
+            # the 16 x 16 problem of its eight equations.
+            for j in ([k] if k is not None else []) + (rest if free else []):
+                r = self._set_dixon(T, j, dcls) if use_dixon and self._dixon_possible(j, dcls) else None
+                if r is None: r = self._set16(T, j, _curves if j == k else None)
+                if r is None:
+                    if j == k: failed = True
+                    continue
+                solved += 1
+                if first is None: first = r
+                if r['certified']:
+                    cert = r; break
+                pool, _ = self._merge(pool, r['S'], T)
+            unsolved = failed or k is None                              # the given set has not been solved
             if cert is not None:
-                self._learn(cert['k'], True)
-                if k is not None and cert['k'] != k: self._learn(k, False)
-            elif not free and k is not None and not self._continuum and (path == 16 or regular): self._learn(k, False)
+                # A row that an earlier set has found and the certified set has not is kept, and the target is then not
+                # reported as regular.
+                S, disagree = self._merge(cert['S'], pool, T)
+                kk, rows, nroots, path = cert['k'], cert['rows'], len(cert['th4']), 16
+                continuum = cert['continuum']; regular = not continuum and not disagree
+                if _curves is not None and free and unsolved:
+                    self._set24(T, self._best24(T, k, failed), _curves); solved += 1     # observed only: its solutions are not used
+            elif free:
+                # No set is certified, and the target is not reported as regular.  If the given set fails the rank test, the
+                # 24 x 24 problem that the fallback chooses is solved too.  If no set has been solved, so are the 24 x 24
+                # problems of the five other sets.  All solutions are returned together.
+                path = 16
+                if unsolved:
+                    r = self._set24(T, self._best24(T, k, failed), _curves); solved += 1
+                    pool, _ = self._merge(pool, r['S'], T)
+                    if first is None:
+                        path, first = 24, r
+                        for j in ([k] if k is not None else []) + rest:
+                            if j != r['k']:
+                                pool, _ = self._merge(pool, self._set24(T, j)['S'], T); solved += 1
+                S, kk, rows, nroots, regular, continuum = pool, first['k'], first['rows'], len(first['th4']), False, first['continuum']
+            elif first is not None:
+                # One set only may be used (kept=k, or settle), and it is not certified.
+                S, kk, rows, nroots, path, regular, continuum = pool, first['k'], first['rows'], len(first['th4']), 16, False, first['continuum']
+            else:
+                # One set only may be used, and its 16 x 16 problem fails the rank test: the 24 x 24 path.
+                r = self._set24(T, self._best24(T, k, failed), _curves); solved += 1
+                S, kk, rows, nroots, path, continuum = r['S'], r['k'], r['rows'], len(r['th4']), 24, r['continuum']
+                regular = r['ok'] and not continuum
+            self._continuum = continuum
+            if _curves is not None and solved > 1:
+                _curves['clear_points'] = False                         # the rows are not those of the observed problem alone
+            # What the target says about the sets is counted only when it is clear: a pass for the set that is certified, a
+            # failure for the given set if another one is certified (or, when no other set may be tried, if the target is
+            # regular by the 24 x 24 path).  A degenerate target says nothing about the set that was tried.
+            if self._free:
+                if cert is not None:
+                    self._learn(cert['k'], True)
+                    if k is not None and cert['k'] != k: self._learn(k, False)
+                elif not free and k is not None and not self._continuum and (path == 16 or regular): self._learn(k, False)
         inside = 0; margin = np.zeros(0)
-        if len(S): S, inside, margin = self._order(S)                    # a fixed order, whichever set has solved the target
+        if len(S): S, inside, margin = self._order(S)                    # a fixed order, whichever way the target was solved
         if not include or info is not None:
             if _curves is not None and _curves['clear_points']:
                 mask = np.zeros(len(S), dtype=bool)
@@ -1016,7 +1514,7 @@ class UfcaIK:
                 inside = int((margin >= 0).sum())
                 mask = np.zeros(len(S), dtype=bool)
         if info is not None:
-            info.update(regular=bool(regular), rows=len(R), roots_q4=len(th4), path=path, kept=kk,
+            info.update(regular=bool(regular), rows=rows, roots_q4=nroots, path=path, kept=kk,
                         inside=inside, margin=margin, near_singular=near, near_singular_mask=mask,
                         filtered_near_singular=filtered)
         return S

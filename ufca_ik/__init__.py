@@ -11,7 +11,7 @@ UfcaIKC is the same solver through the compiled C++ implementation (cpp/ufca_ik.
 """
 from .ufca_ik import UfcaIK, rotation
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = ["UfcaIK", "UfcaIKC", "rotation"]
 
 

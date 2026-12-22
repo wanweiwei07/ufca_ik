@@ -4,14 +4,14 @@
 
 - Input: the robot as DH parameters (standard or modified), a URDF file, or its link transforms, and a 4x4 target pose.
 - Output: one row per solution. Rows with spatial Jacobian sigma_min <= 1e-3, lengths taken in units of the size of the arm (the sum of its six link offset lengths), are flagged as near singular; include_near_singular=False leaves them out. No initial guess is needed.
-- Speed: the C++ implementation takes 23 microseconds per target for general geometry and 28 to 44 microseconds for commercial six-axis arms. The Python implementation takes about 2 milliseconds.
+- Speed: the C++ implementation takes 18 microseconds per target for general geometry and 20 to 27 microseconds for commercial six-axis arms. The Python implementation takes 1.2 to 1.8 milliseconds.
 - Seven-axis arms are solved with one joint held at a given angle.
 - The robot is not classified, nothing is derived symbolically, and no code is generated for a robot.
 - Completeness: the method yields every isolated solution in exact arithmetic. The floating-point implementation finds every solution of a multistart numerical reference on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15 commercial arms. Close to a singular configuration it may miss one of two nearly equal solutions or return two nearly equal rows.
 - Commercial arms in the experiments: FANUC CRX-5iA, Universal Robots UR3e, DENSO COBOTTA, ABB IRB 140, Kawasaki RS007L, UFACTORY Lite 6, Kinova JACO 2, Kinova Gen3 Lite, Franka Research 3, UFACTORY xArm 7, KUKA LBR iiwa 14, TianJi Marvin M6-S, Kinova Gen3, Flexiv Rizon 4, Flexiv Rizon 10.
 - A target with a continuum of solutions is reported as degenerate by `ik`. Since version 0.5.0, `ik_with_curves(T)` of the Python and C++ implementations returns `Q, curves`: the isolated solutions as an (n, 6) array, and one (m, 6) array of postures for each curve of solutions. A curve is returned only for a target that is degenerate to rounding (about 1e-13), and the numerical search does not guarantee that every curve is found.
 - The target is a 4x4 rigid transform. A rotation part that is inexact by rounding (a pose from a file, a float32 matrix) is replaced by the nearest rotation matrix. A matrix that is not a rigid transform is rejected (ValueError in Python).
-- Since version 0.5.0 the C++ implementation solves arms whose equations reduce to a quadratic or quartic equation in one joint angle (for example UR3e, Lite 6, RS007L) in about 20 microseconds.
+- Since version 0.6.0 a target is solved in one of three ways, which the geometry of the arm and of the target selects: a 4x4 problem when three neighbouring joints have axes through one point or all parallel (UR3e, Lite 6, RS007L: 13 to 17 microseconds in C++), a Dixon matrix when a pair of neighbouring joints with skew axes can be eliminated, and the eight equations of the paper otherwise. The solutions are the same as before.
 - Paper: Weiwei Wan and Kensuke Harada, "Unified, fast, and complete algebraic inverse kinematics for 6R manipulators", arXiv:2612.20644, 2026 (https://arxiv.org/abs/2612.20644).
 
 Installation: `pip install ufca-ik`. The package contains the NumPy solver (class `UfcaIK`) and, for Windows, Linux, and macOS, the compiled C++ solver with the same interface (class `UfcaIKC`).

@@ -358,7 +358,7 @@ struct Capture {
         const bool has_separation=probe.init(wk);
         for(int pass=0;pass<=(has_separation?1:0);pass++)for(int order=0;order<6;order++){
             Chain other;Work w{};
-            if(order){make_chain(rb,(ch.k+order)%6,T,other);equations(rb,other,w);}
+            if(order){make_chain(rb,(ch.k+order)%6,T,other);equations_routes(rb,other,w);}
             for(int method=pass;method<(has_separation&&!pass?1:3);method++){
                 auto a=std::make_unique<Motion>();
                 if(!a->construct(order?other:ch,order?w:wk,method))continue;

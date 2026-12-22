@@ -97,7 +97,7 @@
   </div>
   <div class="card">
     <div class="big">Fast</div>
-    <p>all solutions in 23 &micro;s for general geometry and 28&ndash;44 &micro;s for commercial six-axis arms in C++, about 2 ms in Python with NumPy</p>
+    <p>all solutions in 18 &micro;s for general geometry and 20&ndash;27 &micro;s for commercial six-axis arms in C++, 1.2&ndash;1.8 ms in Python with NumPy</p>
   </div>
   <div class="card">
     <div class="big">Complete</div>
@@ -135,8 +135,8 @@
     multiplication serves as a fallback, and we conjecture that the solver is then complete for every geometry.
     The solver treats general and special geometry in the same way, requiring no classification of the robot, no
     symbolic derivation, and no generated code. It can be applied to a new robot at once, including a seven-axis
-    arm with any joint held at any angle. A C++ implementation computes all solutions in 23&nbsp;&micro;s for
-    general geometry and 27&ndash;42&nbsp;&micro;s for commercial six-axis arms. In experiments on 2,000 random
+    arm with any joint held at any angle. A C++ implementation computes all solutions in 18&nbsp;&micro;s for
+    general geometry and 20&ndash;27&nbsp;&micro;s for commercial six-axis arms. In experiments on 2,000 random
     manipulators, 1,375 manipulators with special geometry, and 15 commercial arms, it finds every solution of a
     multistart numerical reference.
   </p>
@@ -447,8 +447,8 @@ const Q = ik.ik(T);                                        // array of 6-vectors
       Yes. The solver uses the same computation for every 6R arm, so the wrist does not have to be spherical. The
       Universal Robots arms have three parallel axes instead of a spherical wrist. The FANUC CRX has neither a
       spherical wrist nor three parallel axes, so the classical closed-form solutions do not cover it. The solver
-      returns all inverse kinematics solutions of the UR3e in 27&nbsp;&micro;s and of the CRX-5iA, which has up to 16
-      solutions for one target, in 31&nbsp;&micro;s.
+      returns all inverse kinematics solutions of the UR3e in 13&nbsp;&micro;s and of the CRX-5iA, which has up to 16
+      solutions for one target, in 25&nbsp;&micro;s.
     </p>
   </details>
   <details class="qa">

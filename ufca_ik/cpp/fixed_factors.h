@@ -285,7 +285,7 @@ bool fixed_univariate(C& capture,const Q& q,const Q& tangent){
         if(std::abs(tangent[k])>=1.e-9||std::abs(tangent[axis])<=1.e-9)continue;
         Chain ch; Work wk;
         make_chain(capture.rb,(j+3)%6,capture.T,ch);
-        equations(capture.rb,ch,wk);
+        equations_routes(capture.rb,ch,wk);
         Formula f;f.kind=3*step;f.axis=axis;f.middle=q[j];
         f.M[0]=-std::sin(.5*q[k]);f.M[3]=std::cos(.5*q[k]);
         fixed6::Poly rows[MAXR];double scale=0.;

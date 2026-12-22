@@ -37,7 +37,7 @@ def compile_lib():
     out_dir = os.path.join(HERE, "build", "ufca_ik_lib")
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, NAME)
-    flags = ["-O3", "-std=c++17", "-shared"]
+    flags = ["-O3", "-ffp-contract=off", "-std=c++17", "-shared"]      # no fused multiply-add: the same results on every processor
     if os.name == "nt":                                  # MinGW-w64; -static leaves no dependency on its runtime DLLs
         compilers = ["g++", r"C:\mingw64\bin\g++.exe", r"C:\msys64\ucrt64\bin\g++.exe", r"C:\msys64\mingw64\bin\g++.exe"]
         flags += ["-static"]

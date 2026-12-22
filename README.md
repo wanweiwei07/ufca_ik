@@ -10,11 +10,11 @@ described under [Continuous families of solutions](#continuous-families-of-solut
 
 - **Unified.** Every 6R geometry is treated by the same computation, with no classification of the robot, no
   symbolic derivation, and no generated code. A seven-axis arm is solved with one joint held at any angle.
-- **Fast.** The C++ implementation computes all solutions in 23 microseconds for general geometry and in 28 to 44
-  microseconds for commercial six-axis arms. The Python implementation, which uses only NumPy, takes 1.5
-  milliseconds for general geometry and 1.8 to 2.5 milliseconds for commercial six-axis arms. Since version 0.5.0
-  the C++ implementation is faster for arms whose equations reduce to a quadratic or a quartic equation in one
-  joint angle. It takes about 20 microseconds for the UR3e, the Lite 6, and the RS007L.
+- **Fast.** The C++ implementation computes all solutions in 18 microseconds for general geometry and in 20 to 27
+  microseconds for commercial six-axis arms. The Python implementation, which uses only NumPy, takes 1.2
+  milliseconds for general geometry and 1.4 to 1.8 milliseconds for commercial six-axis arms. An arm with three
+  neighbouring joints whose axes pass through one point or are all parallel has a smaller problem. The C++
+  implementation takes 13 to 17 microseconds for the UR3e, the Lite 6, and the RS007L.
 - **Complete.** The method is complete in exact arithmetic: it yields every isolated solution of a target. The
   implementation uses floating-point arithmetic. In experiments on 2,000 random manipulators, 1,375 manipulators
   with special geometry, and 15 commercial arms, it finds every solution of a multistart numerical reference.
@@ -22,10 +22,11 @@ described under [Continuous families of solutions](#continuous-families-of-solut
   [Does it find all solutions?](#does-it-find-all-solutions). The search for the curves of a target with infinitely
   many solutions is numerical, and it does not guarantee that every curve is found.
 
-Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644). The paper describes version 0.1.0 of the code. Later
-versions keep the method of the paper and improve the implementation. Version 0.5.0 adds two parts that are not in
-the paper: a shorter computation for arms whose equations reduce to a quadratic or a quartic equation, and the
-curves of solutions of degenerate targets. The versions are listed under [Versions](#versions).
+Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644). The paper describes version 0.1.0 of the code. The
+versions up to 0.5.0 keep the method of the paper and improve the implementation. Version 0.5.0 adds the curves of
+solutions of degenerate targets. Since version 0.6.0 a target is solved in one of three ways, which the geometry of
+the arm and of the target selects, and the method of the paper is the third of them. The solutions are the same.
+The versions are listed under [Versions](#versions).
 
 Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufca_ik/
 
@@ -72,9 +73,12 @@ implementation from the files of this repository without installing the package:
 
 ```
 cd ufca_ik
-g++ -O3 -march=native -Wa,-muse-unaligned-vector-move -std=c++17 -shared -static -o cpp/ufca_ik.dll cpp/ufca_ik.cpp   # Windows (MinGW)
-g++ -O3 -march=native -std=c++17 -shared -fPIC -o cpp/libufca_ik.so cpp/ufca_ik.cpp                                   # Linux, macOS
+g++ -O3 -march=native -ffp-contract=off -Wa,-muse-unaligned-vector-move -std=c++17 -shared -static -o cpp/ufca_ik.dll cpp/ufca_ik.cpp   # Windows (MinGW)
+g++ -O3 -march=native -ffp-contract=off -std=c++17 -shared -fPIC -o cpp/libufca_ik.so cpp/ufca_ik.cpp                                   # Linux, macOS
 ```
+
+The option `-ffp-contract=off` keeps the compiler from merging a multiplication and an addition into one instruction.
+The results then do not depend on the processor, and the build is not slower. The wheels are built with it.
 
 On Windows the option `-Wa,-muse-unaligned-vector-move` is required together with `-march=native`. MinGW does not
 align the stack as the AVX instructions expect, and a library built without the option can stop with an access
@@ -117,6 +121,9 @@ seeds and a timeout of 5 ms.
 | FANUC CRX-5iA | 300 | 37 µs | 273 | 582 µs |
 | Universal Robots UR3e | 300 | 33 µs | 269 | 591 µs |
 | Franka Research 3, seven axes | 300 | 53 µs | 274 | 417 µs |
+
+The times of the plugin in the table were measured with version 0.2 of the solver. With version 0.6.0 the median time of
+a single call of the plugin is 23 µs for the CRX-5iA, 13 µs for the UR3e, and 23 µs for the Franka Research 3.
 
 ## Files
 
@@ -234,8 +241,8 @@ the way of the solvers above.
   reports the target as degenerate, for example when the target has a continuum of solutions, and when the list
   could not be certified. The entry `kept` is the index `k` of the set of retained joints that was used, which are the joints
   `k+3`, `k+4`, and `k+5` of the chain, counted cyclically. The entry `path` tells which computation gave the
-  solutions. It is 16 for the 16x16 eigenvalue problem and 24 for the fallback. In the C++ implementation it can
-  also be 2 or 4, as the next item explains.
+  solutions. It is 16 for a 16x16 eigenvalue problem and 24 for the fallback. It can also be 2 or 4, as the item
+  after the next one explains.
 - The solver certifies the list of solutions of a target by a count. Every root of the 16x16 problem that counts as
   real belongs to one solution. A set of retained joints is therefore certified for a target when the number of
   these roots equals the number of solutions that the set returns. Close to a singular configuration a solution can
@@ -247,14 +254,16 @@ the way of the solvers above.
   first set that is certified, and `info["regular"]` is `True` only in this case. If no set is certified, it returns
   the solutions of all sets together, and `info["regular"]` is `False`. For an arm of general geometry the first
   set is certified for more than 99 percent of random targets, so the count does not change the time of a query.
-- For some arms the equations of a target reduce to a quadratic or a quartic equation in the angle of the middle
-  retained joint. The C++ implementation tests this on the coefficients of each target before it forms the 16x16
-  problem, and it then solves the shorter equation. The number 2 or 4 is the degree of that equation, not the
-  number of solutions. If the shorter computation is uncertain for a target, or if one of its solutions is near
-  singular, the target is solved by the 16x16 problem as before. The Python and JavaScript implementations always
-  use the 16x16 problem.
+- Since version 0.6.0 a target is solved in one of three ways, which are described under [Versions](#versions).
+  If three neighbouring joints of the arm have axes that pass through one point or are all parallel, the angle of
+  the middle one of the three other joints is a root of a 4x4 problem. `path` is then the degree of that problem,
+  2 or 4, which is not the number of solutions. If this computation is uncertain for a target, or if one of its
+  solutions is near singular, the target is solved by a 16x16 problem. The three implementations do the same.
 
 ## Method in brief
+
+These are the steps of the paper. Since version 0.6.0 they are the third of three ways in which a target is solved,
+and the fallback of the two others, which are described under [Versions](#versions).
 
 1. The matrices of the elimination hold coefficients of trigonometric polynomials. Values of the forward kinematics
    at a few equally spaced angles give these coefficients exactly, so nothing is derived symbolically.
@@ -336,8 +345,8 @@ milliseconds. For a target without a curve, `ik_with_curves` costs about as much
 The JavaScript implementation has no `ik_with_curves`.
 
 **Files.** The curves need the files `_curves.py` and `_curve_numpy.py` next to the Python modules. The C++
-library must be built with the header files of `cpp/` next to `ufca_ik.cpp`. Without the headers the library is
-built for `ik` alone. The C functions of the curves are listed at the top of `cpp/ufca_ik.cpp`. The command
+library must be built with the header files of `cpp/` next to `ufca_ik.cpp`. The files `dq_cases.h` and
+`dq_dixon_table.h` are always needed. Without the other headers the library is built for `ik` alone. The C functions of the curves are listed at the top of `cpp/ufca_ik.cpp`. The command
 `python benchmark/check_curves.py --cpp` checks both implementations of an installed package.
 
 ## Questions and answers
@@ -353,7 +362,7 @@ The manipulator is given by its DH parameters, by a URDF file, or by its link tr
 Yes. The solver uses the same computation for every 6R arm, so the wrist does not have to be spherical. The Universal
 Robots arms have three parallel axes instead of a spherical wrist. The FANUC CRX has neither a spherical wrist nor
 three parallel axes, so the classical closed-form solutions do not cover it. The solver returns all inverse kinematics
-solutions of the UR3e in 27 µs and of the CRX-5iA, which has up to 16 solutions for one target, in 31 µs.
+solutions of the UR3e in 13 µs and of the CRX-5iA, which has up to 16 solutions for one target, in 24 µs.
 
 ### How does it differ from IKFast, IK-Geo, EAIK, and ssik?
 
@@ -421,10 +430,10 @@ Q = Q[((Q >= lower) & (Q <= upper)).all(axis=1)]      # lower, upper: the limits
 
 ### How fast is it?
 
-The C++ implementation returns all solutions of a target in 23 µs for general geometry and in 28 to 44 µs for
+The C++ implementation returns all solutions of a target in 18 µs for general geometry and in 20 to 27 µs for
 commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first query for a new manipulator
-takes about 0.04 ms, because nothing is derived or compiled for it. Before version 0.2, it took about 0.4 ms. The
-Python implementation, which needs only NumPy, takes 1.5 to 2.5 ms.
+takes about 0.02 to 0.03 ms, because nothing is derived or compiled for it. Before version 0.2, it took about 0.4 ms.
+The Python implementation, which needs only NumPy, takes 1.2 to 1.8 ms.
 
 ### Does it find all solutions?
 
@@ -499,10 +508,46 @@ near-singular rows out, and 1 as the fifth argument keeps them. The last two out
 
 ## Versions
 
-The paper describes version 0.1.0 (tag `v0.1.0`). The later versions keep the method of the paper: the same equations,
-the same 16x16 eigenvalue problem, and the same fallback. They change how the set of retained joints is selected, how
-fast a solver object is made, and in which form and order the solutions are returned. Version 0.5.0 adds two parts
-that are not in the paper.
+The paper describes version 0.1.0 (tag `v0.1.0`). The versions up to 0.5.0 keep the method of the paper: the same
+equations, the same 16x16 eigenvalue problem, and the same fallback. They change how the set of retained joints is
+selected, how fast a solver object is made, and in which form and order the solutions are returned. Version 0.5.0
+adds two parts that are not in the paper. Version 0.6.0 solves most targets in a shorter way and keeps the method of
+the paper for the others.
+
+Version 0.6.0 solves a target in one of three ways, which the geometry of the arm and of the target selects. `ik`
+and `ik_with_curves` are called as before and return the same solutions. The C++ implementation is about one third
+faster.
+
+- **Three neighbouring joints form a special group.** Their axes pass through one point or are all parallel. The
+  three other joints then satisfy four linear equations, and the angle of the middle one is a root of a 4x4 problem
+  with at most four roots. For `ik` this replaces the shorter computation of version 0.5.0.
+- **A pair of neighbouring joints has skew axes.** The pair is eliminated linearly, which leaves four equations in
+  the four other joints. One of these is hidden, and the Dixon matrix of the three others is a 6x6 matrix of degree
+  four in the hidden unknown. Its roots are the eigenvalues of a 16x16 matrix. At each root the other angles are read
+  from the null vectors of the Dixon matrix, without iteration. A root that two solutions share has two null vectors
+  on each side, and a quadratic equation separates the two solutions. The pair of the joints 6 and 1, which the
+  target joins, can be used as well.
+- **Otherwise the eight equations of the paper are used.** This is the case when the axes of every pair are
+  coplanar, for example for most commercial arms when the tool axis is parallel to the axis of joint 1. It is also
+  the fallback when one of the two other ways gives an uncertain result.
+- Whether a pair or a group can be used is decided from the links when the solver object is made. The numbers used
+  are the mutual moment of the two axes of a pair and a measure of how far three joints are from a special group. No
+  test target is solved.
+- The count of version 0.5.0 certifies the result in all three ways.
+- The times of the C++ implementation on one core of an Intel Core Ultra 9 285K processor are 18 microseconds for
+  general geometry (27 in version 0.5.0), 24 for the fifteen commercial arms (37), and 10 for arms with a special
+  group (16). The Python implementation takes 1.2 milliseconds for general geometry (1.6), and the JavaScript
+  implementation 31 microseconds (59).
+- `info["path"]` is 2 or 4 for the 4x4 problem, 16 for a 16x16 problem of either kind, and 24 for the fallback.
+  `info["rows"]` is 4 when the equations of the paper were not needed.
+- `ik_with_curves` first solves the target as `ik` does. If the target is certified as regular and no solution is
+  near singular, it returns that result. The search for curves, which uses the eight equations, is made only for
+  the other targets.
+- The C++ file needs the header files `dq_cases.h` and `dq_dixon_table.h` next to it. The build commands of this
+  page contain the option `-ffp-contract=off`, and the wheels are built with it.
+- The version was compared with version 0.5.0 on the 13,090 targets of the test sets and on 74,200 new random
+  targets. Neither version reports a target as regular with a solution missing. The lists of solutions differ on
+  13 targets, and neither version reports one of these as regular.
 
 Version 0.5.0 adds a shorter computation for some arms, the curves of solutions of degenerate targets, a check of
 the target, and a certificate of the list of solutions. `ik` is called as before. There is no version 0.4.0.

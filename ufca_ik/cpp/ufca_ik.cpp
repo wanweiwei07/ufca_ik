@@ -1,10 +1,9 @@
-// ufca_ik in C++: all inverse kinematics solutions of a general 6R manipulator (merged-route formulation).
-// The native solver also tries quadratic and quartic reductions before the full problem.
+// ufca_ik in C++: all inverse kinematics solutions of a general 6R manipulator.
 // Real arithmetic only, with no dependencies beyond the C++ standard library.
 //
 //   FK:  T = B Rz(q1) F1 Rz(q2) F2 ... Rz(q6) F6        4x4 matrices, row-major double[16]
 //
-//   ufcaik_init(B, Fs, robot)                 once per robot (left sides of the two write-ups)
+//   ufcaik_init(B, Fs, robot)                 once per robot
 //   ufcaik_solve(robot, T, Q, info)           all solutions found; returns their number, Q[i*6 + j]; -1 if T is not a rigid transform
 //   ufcaik_solve_ex(robot, T, Q, info, include_near_singular, mask, filtered)   0 leaves near-singular rows out
 //   ufcaik_target(T, P)                       the target as it is solved: T with its rotation part made orthonormal; 0 if T is rejected
@@ -26,32 +25,57 @@
 //   ufcaik_settle(robot)                      fixes which set of retained joints is tried first (see below); optional
 //   ufcaik_relink(B, Fs, robot)               new links for a robot that was initialized, what was learned is kept
 //
-// info[4] identifies the accepted path. For a quadratic or quartic reduction (2 or 4), the merged rows first
-// suggest a retained triple. Its coefficients are checked on this target. Uncertain recovery, a singular or
-// near-singular solution, or loss of a candidate sends the entire target to the standard 16/24 solver. Only a
-// successful order is remembered. No roots or coefficients are reused across targets.
+// The loop  z1 g1 z2 g2 ... z6 g6 = 1  is written in dual quaternions: z is the rotation of a joint about its z axis, g a
+// constant link, and the target sits in the link between the joints 6 and 1.  A target is solved in one of three ways, by the
+// geometry of the arm and of the target (dq_cases.h).  info[4] tells which.
+//   1. Special group (info[4] = 2 or 4).  Three neighbouring joints whose axes pass through one point or are all parallel make
+//      poses that fill a four-dimensional linear space.  The three other joints then satisfy four linear equations: a 4 x 4
+//      problem in the half angle of the middle one, with at most four roots (info[4] is the degree found).  Anything uncertain
+//      rejects the result, a singular or near-singular solution included, and the target goes to 3.
+//   2. Skew pair (info[4] = 16, info[1] = 4).  Two neighbouring joints with skew axes are eliminated linearly, which leaves
+//      four equations in the four other joints.  One of these is hidden; the Dixon matrix of the three others is 6 x 6 of
+//      degree 4 in the hidden unknown, and its roots other than the eight at +-i are the eigenvalues of a 16 x 16 matrix.  At
+//      each root the three angles are read from the null vectors of the Dixon matrix and the eliminated pair from the span
+//      of its poses: linear steps, no iteration.  A root that two solutions share has two null vectors on each side, and a
+//      quadratic equation separates the two solutions.  A root at which neither applies is read from the eight equations
+//      of 3.  A pair is used only if the mutual moment of its axes (distance
+//      times sine of the angle, in units of the arm) is at least 1e-4, the three unknown joints are at least that far from a
+//      special group, and the leading matrix has a condition number of at most 1e5 for the target.  The pair of the joints
+//      6 and 1 is joined by the target, so its moment is that of the target.  An arm with a special group is not solved this
+//      way: its problem has fewer than 16 solutions, and the other roots of the Dixon determinant, which belong to no posture,
+//      can be real.
+//   3. Eight equations (info[4] = 16, or 24 for the fallback).  Three neighbouring joints are retained, and the pose of the
+//      three others gives eight equations of degree one in (1, cos, sin) of each retained angle.  The middle angle is hidden:
+//      a 16 x 16 problem.  The two outer angles are read from a linear system or, if that does not decide them, from a 6 x 6
+//      problem, and the three other angles follow in closed form.
+// Every solution is refined by Gauss-Newton steps on the pose, and its pose is checked.  No roots or coefficients are reused
+// across targets.
 //
-// Standard solver.  There are six sets of retained joints (kept triples).  Nothing is tested at construction.  For a target,
-// the 16 x 16 problem of ONE set is tried first.  That set is certified for the target if its problem passes the rank test and
-// the number of its roots that count as real, with multiplicity, equals the number of solutions it returns: every such root
-// has then given its solution.  Its solutions are returned, and info[0] (regular) is 1.  This is the case for nearly all
-// targets of an ordinary arm, and nothing more is computed.  Otherwise the other sets are tried in turn until one is certified
-// (since version 0.5.0).  A solution can be lost where several solutions share the hidden angle or nearly do, and another set,
-// which has another hidden joint, separates them.  If no set is certified, the solutions of all sets that pass the rank test
-// are returned together, with those of the 24 x 24 fallback if the first set fails the rank test (those of the 24 x 24
-// problems of all six sets if none passes it), and info[0] is 0.  A solution close to a singular configuration is therefore
-// not lost without a sign.  A set is not certified either if a complex root lies so close to the real axis that it may be a real
-// one within the accuracy of the problem: two nearly equal real roots can be computed as a complex pair, and the count would
-// then hold with both solutions missing.  The distance allowed for is the error of a double root, 4 sqrt(eps c) by the QZ
-// algorithm and 4 c sqrt(eps) otherwise, c being the condition number of the leading matrix P.
-// The 16 x 16 problem.  Its 8 equations are an orthonormal basis of the span of the merged equations.  Its roots are the
-// eigenvalues of the pencil (R', P): those of the matrix P^-1 R' when the condition number of P is at most 1e6; above that the
-// entries of P^-1 R' are large and its eigenvalues are inaccurate, and the QZ algorithm takes them from R' and P without an
-// inverse (since version 0.5.0).
+// Sets and certification (2 and 3).  There are six sets of retained joints (kept triples); the hidden joint of a set is its
+// middle joint, and each set has two loops with a pair to eliminate and that joint hidden.  Nothing is tested at construction
+// beyond the geometry of the links.  For a target, ONE set is solved first, by a Dixon loop if one of its two can be used and
+// by its eight equations otherwise.  That set is certified for the target if the number of its roots that count as real, with
+// multiplicity, equals the number of solutions it returns: every such root has then given its solution.  Its solutions are
+// returned, and info[0] (regular) is 1.  This is the case for nearly all targets of an ordinary arm, and nothing more is
+// computed.  Otherwise the other sets are tried in turn until one is certified.  A solution can be lost where several
+// solutions share the hidden angle or nearly do, and another set, which has another hidden joint, separates them.  If no set
+// is certified, the solutions of all sets that were solved are returned together, with those of the 24 x 24 fallback if the
+// eight equations of the first set fail their rank test (those of the 24 x 24 problems of all six sets if none passes it),
+// and info[0] is 0.  A solution close to a singular configuration is therefore not lost without a sign.  A set is not
+// certified either if a complex root lies so close to the real axis that it may be a real one within the accuracy of the
+// problem: two nearly equal real roots can be computed as a complex pair, and the count would then hold with both solutions
+// missing.  The distance allowed for is the error of a double root, 4 sqrt(eps c) by the QZ algorithm and 4 c sqrt(eps)
+// otherwise, c being the condition number of the leading matrix.
+// The 16 x 16 problem of the eight equations.  Its roots are the eigenvalues of the pencil (R', P): those of the matrix
+// P^-1 R' when the condition number of P is at most 1e6; above that the entries of P^-1 R' are large and its eigenvalues are
+// inaccurate, and the QZ algorithm takes them from R' and P without an inverse.
+// The curve functions read the equations of 3 in the form of two write-ups of the loop, with their reduction to a quadratic
+// or quartic where an arm allows it.
 // Which set is tried first is decided from what the solves have seen: the passes and the failures of each set are counted,
 // and old counts fade.  A pass is counted for the set that is certified, and a failure for the set tried first if another one
-// is certified.  The set tried first is the first one, in a fixed order, that seldom fails; a set that keeps failing gives way
-// to the next one, and when the targets change, the choice follows.  A target for which no set is certified, one with a
+// is certified.  The set tried first is the first one, in a fixed order, that seldom fails (the sets with a Dixon loop that can
+// be used for the target stand first in that order); a set that keeps failing gives way to the next one, and when the targets
+// change, the choice follows.  A target for which no set is certified, one with a
 // continuum of solutions for example, says nothing about the sets and is not counted.  The counts only decide the order of
 // the tries.  The solutions are returned in a fixed order, so that the same target gives the same list whichever set has
 // solved it.
@@ -81,9 +105,12 @@
 // that target.  A target that is not a rigid transform is rejected: an entry that is not finite, a last row other than
 // (0, 0, 0, 1), a determinant of the rotation part that is not positive, or an entry of R^T R - I above 1e-2.
 //
-// Build (MinGW):  g++ -O3 -march=native -Wa,-muse-unaligned-vector-move -std=c++17 -shared -static -o ufca_ik.dll ufca_ik.cpp
+// Build (MinGW):  g++ -O3 -march=native -ffp-contract=off -Wa,-muse-unaligned-vector-move -std=c++17 -shared -static -o ufca_ik.dll ufca_ik.cpp
 // MinGW does not align the stack to 32 bytes, which the aligned vector moves of AVX need.  With -march=native and without the
 // assembler option above, the curve functions can end in an access violation.  -O3 alone (as in the wheels) needs no option.
+// -ffp-contract=off: a product and a sum are not merged into one fused operation.  The results are then the same for every
+// build, that of the wheels included, and they do not change when the compiler arranges the code differently.  Merging gives no
+// measurable gain in speed here, and on targets close to a singular configuration it moves the solutions in their last digits.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -118,6 +145,11 @@ const double ROOT_TOL = 2e-3, SING_TOL = 1e-3;   // loose: every candidate is re
 int g_stage = 99;                         // for profiling: stop after this step
 int g_fast = 1;                            // (q3, q5) from the linear system where it applies
 int g_path = 16;                           // 16: projected 16 x 16 problem first, 24 x 24 as the fallback;  24: always 24 x 24
+int g_keep_red = 0;                        // 1: a relink keeps what is known about the reduction (for experiments)
+const double DIXON_LIMIT = 1e5;            // largest condition number of the leading matrix for which the roots of a Dixon matrix are used
+const double FIT_MIN = 1e-4;               // a pair is eliminated by a Dixon loop only if the mutual moment of its axes is at least this, and
+                                           // the three unknown joints of the loop are at least this far from a special group
+const int RED_PROBE = 3;
 int g_kept = -1;                           // -1: kept triples as chosen at init;  0..5: this triple only (for experiments)
 const int KORDER[6] = {0, 5, 4, 1, 3, 2};  // kept triples in order of cost: no / one / two left sides depend on the target
 inline bool constA(int k) { return k == 0 || k == 4 || k == 5; }
@@ -126,13 +158,19 @@ inline bool constB(int k) { return k == 0 || k == 1 || k == 5; }
 struct Robot {
     double size;                           // the size of the arm: the sum of the lengths of its six link offsets
     double B[16], Bi[16], F[6][16], Fi[6][16];   // the links, with lengths in units of the size of the arm
-    double Lk[6][2][27 * 14];              // left sides of write-ups A, B for each kept triple k where they do not depend on
-                                           // the target: [a3*9 + a4*3 + a5][quantity], coefficients of (1, cos, sin)^3
     mutable std::atomic<int> np[6], nf[6];     // passes and failures of the 16 x 16 problem of each kept triple, as counted so far
     mutable std::atomic<int> stale;            // solves for which no triple qualified, since the counts were last cleared
     mutable std::atomic<int> reduced_order;    // last successful cyclic ordering (-1 if none), independent of 16x16 counts
+    mutable std::atomic<int> red_miss[4];      // per class of target (axes of joints 6 and 1 skew, meeting, parallel, on one line):
+                                               // -1: the reduction has worked; else the solves on which it was tried without success
     double G[12 * 2 * MAXR], G3[3 * MAXR]; // fixed generic matrices for the compression to square
     double CG[3], SG[3], D3[9];
+    double gF[6][8];                       // the unit dual quaternions of the links F
+    unsigned char pair_kind[5];            // the axes of the joints p + 1 and p + 2, p = 0 .. 4: 0 skew, 1 meeting, 2 parallel, 3 on one line
+    double pair_mu[5];                     // their mutual moment (distance times the sine of the angle), in units of the size of the arm: 0 if coplanar
+    double group_tau[4];                   // the joints g + 1, g + 2, g + 3, g = 0 .. 3: how far they are from a special group (0 if they are one)
+    bool special[6];                       // set k = 1 .. 4, whose eliminated joints the target does not enter: they are a special group
+    bool any_special;                      // one of these four groups is special
     double tol;                            // largest pose residual of a returned solution
     double lo[6], hi[6]; int nlim;         // joint limits [rad]; joint c has one if lo[c] < hi[c]; nlim: how many joints have one
     bool valid;                            // false after a rejected init or relink
@@ -161,6 +199,36 @@ inline void q14(const double* m, double* o) {                                // 
     o[11] = pp * u0 - 2 * pu * p0; o[12] = pp * u1 - 2 * pu * p1; o[13] = pp * u2 - 2 * pu * p2;
 }
 inline double wrap(double a) { a = std::fmod(a + PI, 2 * PI); if (a < 0) a += 2 * PI; return a - PI; }
+
+// ---------------------------------------------------------------- dual quaternions: real part (w, x, y, z), dual part
+inline void qmul(const double* a, const double* b, double* c) {
+    c[0] = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3];
+    c[1] = a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2];
+    c[2] = a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1];
+    c[3] = a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0];
+}
+inline void dqmul(const double* a, const double* b, double* c) {
+    double t1[4], t2[4]; qmul(a, b, c); qmul(a, b + 4, t1); qmul(a + 4, b, t2);
+    for (int i = 0; i < 4; i++) c[4 + i] = t1[i] + t2[i];
+}
+inline void dq_kright(const double* a, double sg, double* c) {                 // sg * a * k
+    for (int h = 0; h < 8; h += 4) { c[h] = -sg * a[h + 3]; c[h + 1] = sg * a[h + 2]; c[h + 2] = -sg * a[h + 1]; c[h + 3] = sg * a[h]; }
+}
+inline void dq_kleft(const double* a, double sg, double* c) {                  // sg * k * a
+    for (int h = 0; h < 8; h += 4) { c[h] = -sg * a[h + 3]; c[h + 1] = -sg * a[h + 2]; c[h + 2] = sg * a[h + 1]; c[h + 3] = sg * a[h]; }
+}
+inline void dq_conj(const double* a, double* c) {                              // the inverse of a unit dual quaternion
+    for (int h = 0; h < 8; h += 4) { c[h] = a[h]; c[h + 1] = -a[h + 1]; c[h + 2] = -a[h + 2]; c[h + 3] = -a[h + 3]; }
+}
+inline void dq_from44(const double* R, double* g) {                            // the unit dual quaternion of a rigid transform
+    double q[4]; const double tr = R[0] + R[5] + R[10];
+    if (tr > 0) { const double s = std::sqrt(tr + 1.0) * 2; q[0] = 0.25 * s; q[1] = (R[9] - R[6]) / s; q[2] = (R[2] - R[8]) / s; q[3] = (R[4] - R[1]) / s; }
+    else if (R[0] > R[5] && R[0] > R[10]) { const double s = std::sqrt(1.0 + R[0] - R[5] - R[10]) * 2; q[0] = (R[9] - R[6]) / s; q[1] = 0.25 * s; q[2] = (R[1] + R[4]) / s; q[3] = (R[2] + R[8]) / s; }
+    else if (R[5] > R[10]) { const double s = std::sqrt(1.0 + R[5] - R[0] - R[10]) * 2; q[0] = (R[2] - R[8]) / s; q[1] = (R[1] + R[4]) / s; q[2] = 0.25 * s; q[3] = (R[6] + R[9]) / s; }
+    else { const double s = std::sqrt(1.0 + R[10] - R[0] - R[5]) * 2; q[0] = (R[4] - R[1]) / s; q[1] = (R[2] + R[8]) / s; q[2] = (R[6] + R[9]) / s; q[3] = 0.25 * s; }
+    const double t[4] = {0, R[3], R[7], R[11]}; double d[4]; qmul(t, q, d);
+    for (int i = 0; i < 4; i++) { g[i] = q[i]; g[4 + i] = 0.5 * d[i]; }
+}
 
 // ---------------------------------------------------------------- eigenvalues of a real matrix (EISPACK balanc, elmhes, hqr)
 #define A_(i, j) a[((i) - 1) * n + ((j) - 1)]
@@ -517,13 +585,13 @@ struct Work { double R[MAXR * 27]; int n; double W[16]; int path; };
 
 // The loop Rz(q1) F1 ... Rz(q6) F6 (T^-1 B) = I started at joint k + 1: link transforms G[0..5] of a chain of the same form
 // whose joints 3, 4, 5 are the kept joints (original joints k+3, k+4, k+5, cyclically).  The target sits in G[5 - k].
-struct Chain { double G[6][16], Gi[6][16]; int k; };
+struct Chain { double G[6][16], Gi[6][16]; double g[6][8]; int k; };
 void make_chain(const Robot& rb, int k, const double* T, Chain& ch) {
     ch.k = k;
     for (int i = 0; i < 6; i++) {
         int j = k + i;
-        if (j == 5) { double Ti[16], t[16]; inv_rigid(T, Ti); mul44(rb.F[5], Ti, t); mul44(t, rb.B, ch.G[i]); inv_rigid(ch.G[i], ch.Gi[i]); }
-        else { j = j < 5 ? j : j - 6; std::memcpy(ch.G[i], rb.F[j], sizeof ch.G[i]); std::memcpy(ch.Gi[i], rb.Fi[j], sizeof ch.Gi[i]); }
+        if (j == 5) { double Ti[16], t[16]; inv_rigid(T, Ti); mul44(rb.F[5], Ti, t); mul44(t, rb.B, ch.G[i]); inv_rigid(ch.G[i], ch.Gi[i]); dq_from44(ch.G[i], ch.g[i]); }
+        else { j = j < 5 ? j : j - 6; std::memcpy(ch.G[i], rb.F[j], sizeof ch.G[i]); std::memcpy(ch.Gi[i], rb.Fi[j], sizeof ch.Gi[i]); std::memcpy(ch.g[i], rb.gF[j], sizeof ch.g[i]); }
     }
 }
 
@@ -556,8 +624,9 @@ void left_B(const Robot& rb, const double (*Gi)[16], double* L) {            // 
     dft3(rb, V, L);
 }
 
-// step 1: the merged equations R[row][a3*9 + a4*3 + a5] of the chain
-void equations(const Robot& rb, const Chain& ch, Work& wk) {
+// The equations by the two write-ups A and B (about twelve rows of rank 8, six or more from each write-up).  The reduction to a
+// quadratic or quartic and the curve search read this form.  The left sides are computed here, nothing is stored for them.
+void equations_routes(const Robot& rb, const Chain& ch, Work& wk) {
     const double* W = ch.Gi[5]; const double* Wi = ch.G[5]; double tmp[16], P[3][16], X[16], Y[9][14], Lt[27 * 14];
     std::memcpy(wk.W, W, sizeof wk.W);
     wk.n = 0;
@@ -577,9 +646,8 @@ void equations(const Robot& rb, const Chain& ch, Work& wk) {
             for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++) s += rb.D3[x * 3 + a] * rb.D3[y * 3 + b] * Y[a * 3 + b][k];
             c[x * 3 + y][k] = s;
         }
-        const double* Ls = rb.Lk[ch.k][route];                                 // the left side: stored, or computed for this target
-        if (route == 0 && !constA(ch.k)) { left_A(rb, ch.G, Lt); Ls = Lt; }
-        if (route == 1 && !constB(ch.k)) { left_B(rb, ch.Gi, Lt); Ls = Lt; }
+        if (route == 0) left_A(rb, ch.G, Lt); else left_B(rb, ch.Gi, Lt);
+        const double* Ls = Lt;
         double Q8[14 * 8], L[14 * 27];
         for (int k = 0; k < 14; k++) {
             for (int j = 0; j < 8; j++) Q8[k * 8 + j] = c[j + 1][k];
@@ -591,6 +659,99 @@ void equations(const Robot& rb, const Chain& ch, Work& wk) {
         if (mx == 0) mx = 1;
         for (int i = r; i < 14 && wk.n < MAXR; i++, wk.n++) for (int j = 0; j < 27; j++) wk.R[wk.n * 27 + j] = L[i * 27 + j] / mx;
     }
+}
+
+// step 1: the equations R[row][a3*9 + a4*3 + a5] of the chain, written directly from the loop in dual quaternions.
+// With the kept joints 3, 4, 5 on the left,   z3 g3 z4 g4 z5 = lambda g2* z2* g1* z1* g6* z6* g5*,   z = cos(q/2) + sin(q/2) k.
+// Left = L t, t = u3 x u4 x u5; right = Rm s, s = u2 x u1 x u6 (u = (cos(q/2), sin(q/2)); L, Rm are 8 x 8).  The kept joints
+// solve the loop exactly when  y = Rm^-1 L t  is a product of three 2-vectors, i.e. when the 2 x 2 minors of the three
+// flattenings of the 2 x 2 x 2 array y vanish.  Nine minors span them all (one combination is identically zero, so the rank
+// is 8).  A minor y_a y_b - y_c y_d is of degree 2 in every u, hence linear in (1, cos q, sin q) of every kept joint.
+void equations(const Chain& ch, Work& wk) {
+    std::memcpy(wk.W, ch.Gi[5], sizeof wk.W);
+    const double* g1 = ch.g[0]; const double* g2 = ch.g[1]; const double* g3 = ch.g[2];
+    const double* g4 = ch.g[3]; const double* g5 = ch.g[4]; const double* g6 = ch.g[5];
+    double A[8][16];                                                           // [Rm | L], rows = the 8 components
+    {   // L: column 4a + 2b + c = e_a g3 e_b g4 e_c, e = 1 or k
+        double v[2][8], u[8], m[8], km[8];
+        std::memcpy(v[0], g4, sizeof v[0]); dq_kright(g4, 1, v[1]);
+        for (int b = 0; b < 2; b++) for (int c = 0; c < 2; c++) {
+            if (b) dq_kleft(v[c], 1, u); else std::memcpy(u, v[c], sizeof u);
+            dqmul(g3, u, m); dq_kleft(m, 1, km);
+            for (int i = 0; i < 8; i++) { A[i][8 + 2 * b + c] = m[i]; A[i][8 + 4 + 2 * b + c] = km[i]; }
+        }
+        // Rm: column 4d + 2e + f = g2* e'_d g1* e'_e g6* e'_f g5*, e' = 1 or -k
+        double c1[8], c2[8], c5[8], c6[8], p[8], q[2][8], r[8], sv[8], col[8], a2[2][8];
+        dq_conj(g1, c1); dq_conj(g2, c2); dq_conj(g5, c5); dq_conj(g6, c6);
+        std::memcpy(a2[0], c2, sizeof a2[0]); dq_kright(c2, -1, a2[1]);        // g2*, g2* (-k)
+        dqmul(c6, c5, q[0]); dq_kleft(c5, -1, p); dqmul(c6, p, q[1]);
+        for (int e = 0; e < 2; e++) for (int f = 0; f < 2; f++) {
+            if (e) dq_kleft(q[f], -1, r); else std::memcpy(r, q[f], sizeof r);
+            dqmul(c1, r, sv);
+            for (int d = 0; d < 2; d++) {
+                dqmul(a2[d], sv, col);
+                for (int i = 0; i < 8; i++) A[i][4 * d + 2 * e + f] = col[i];
+            }
+        }
+    }
+    // Y = Rm^-1 L by elimination with row pivoting; Y[a][j] = A[a][8 + j] afterwards
+    double amax = 0;
+    for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) amax = std::max(amax, std::fabs(A[r][c]));
+    for (int c = 0; c < 8; c++) {
+        int p = c; for (int r = c + 1; r < 8; r++) if (std::fabs(A[r][c]) > std::fabs(A[p][c])) p = r;
+        if (p != c) for (int j = c; j < 16; j++) std::swap(A[p][j], A[c][j]);
+        if (!(std::fabs(A[c][c]) > 1e-10 * amax)) { wk.n = 0; return; }       // the three eliminated joints are a special group
+        const double inv = 1 / A[c][c];
+        for (int j = c + 1; j < 16; j++) A[c][j] *= inv;
+        for (int r = 0; r < 8; r++) if (r != c) { const double f = A[r][c]; if (f != 0) for (int j = c + 1; j < 16; j++) A[r][j] -= f * A[c][j]; }
+    }
+    // the sixteen products y_a y_b that the nine minors use, in the (1, cos, sin)^3 form (times 8)
+    static const unsigned char PA[16] = {0, 1, 0, 2, 0, 3, 1, 2, 1, 3, 2, 3, 0, 1, 4, 5}, PB[16] = {5, 4, 6, 4, 7, 4, 6, 5, 7, 5, 7, 6, 3, 2, 7, 6};
+    static const unsigned char MP[9] = {0, 2, 4, 6, 8, 10, 12, 4, 14}, MN[9] = {1, 3, 5, 7, 9, 11, 13, 7, 15};
+    double F[16][27];
+    for (int n = 0; n < 16; n++) {
+        const double* a = A[PA[n]] + 8; const double* b = A[PB[n]] + 8; double O[8][8], P1[4][4][3], P2[2][2][9];
+        for (int i = 0; i < 8; i++) for (int j = 0; j < 8; j++) O[i][j] = a[i] * b[j];
+        for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {                 // joint 5: the last bit
+            const double o00 = O[2 * i][2 * j], o01 = O[2 * i][2 * j + 1], o10 = O[2 * i + 1][2 * j], o11 = O[2 * i + 1][2 * j + 1];
+            P1[i][j][0] = o00 + o11; P1[i][j][1] = o00 - o11; P1[i][j][2] = o01 + o10;
+        }
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) for (int z = 0; z < 3; z++) {   // joint 4
+            const double o00 = P1[2 * i][2 * j][z], o01 = P1[2 * i][2 * j + 1][z], o10 = P1[2 * i + 1][2 * j][z], o11 = P1[2 * i + 1][2 * j + 1][z];
+            P2[i][j][z] = o00 + o11; P2[i][j][3 + z] = o00 - o11; P2[i][j][6 + z] = o01 + o10;
+        }
+        for (int yz = 0; yz < 9; yz++) {                                          // joint 3
+            const double o00 = P2[0][0][yz], o01 = P2[0][1][yz], o10 = P2[1][0][yz], o11 = P2[1][1][yz];
+            F[n][yz] = o00 + o11; F[n][9 + yz] = o00 - o11; F[n][18 + yz] = o01 + o10;
+        }
+    }
+    double mx = 0;
+    for (int e = 0; e < 9; e++) for (int j = 0; j < 27; j++) { const double v = F[MP[e]][j] - F[MN[e]][j]; wk.R[e * 27 + j] = v; mx = std::max(mx, std::fabs(v)); }
+    if (mx == 0) mx = 1;
+    for (int j = 0; j < 9 * 27; j++) wk.R[j] /= mx;
+    wk.n = 9;
+}
+
+// The class of a target: the axis of joint 6, which the target fixes, against the axis of joint 1.  0: skew, 1: the axes meet,
+// 2: parallel, 3: on one line.  Whether the equations reduce to a quadratic or quartic depends on the arm and on this class.
+// mu (may be null): the mutual moment of the two axes, distance times the sine of their angle (lengths in units of the arm).
+inline int target_class(const Robot& rb, const double* T, double* mu = nullptr) {
+    double Ti[16], t[16], G[16]; inv_rigid(T, Ti); mul44(rb.F[5], Ti, t); mul44(t, rb.B, G);     // from the frame of joint 6 to that of joint 1
+    const double cx = -G[6], cy = G[2], c2 = cx * cx + cy * cy;                                   // z x (axis of joint 1 seen from joint 6)
+    if (mu) *mu = 0;
+    if (c2 < 1e-18) return G[3] * G[3] + G[7] * G[7] < 1e-18 ? 3 : 2;
+    const double d = cx * G[3] + cy * G[7], len = std::sqrt(G[3] * G[3] + G[7] * G[7] + G[11] * G[11]);
+    if (mu) *mu = std::fabs(d);
+    return std::fabs(d) < 1e-9 * std::max(1.0, len) ? 1 : 0;
+}
+
+thread_local bool t_routes = false;                // true while a curve query runs: it reads the equations of the two write-ups
+// The equations of a set: written directly from the loop; by the two write-ups if the three eliminated joints are a special
+// group, for which the direct form does not exist.
+inline void build_equations(const Robot& rb, const Chain& ch, Work& wk) {
+    if (t_routes) { equations_routes(rb, ch, wk); return; }
+    equations(ch, wk);
+    if (wk.n == 0) equations_routes(rb, ch, wk);
 }
 
 // step 2: the hidden angle q4
@@ -1476,14 +1637,14 @@ inline bool qualifies(const Robot& rb, int k) {
     const int f = rb.nf[k].load(std::memory_order_relaxed), n = f + rb.np[k].load(std::memory_order_relaxed);
     return !(f >= 2 && f * 8 > n);
 }
-// The kept triple whose 16 x 16 problem is tried: the first one in the order KORDER that qualifies.  If none does: the one
+// The kept triple whose 16 x 16 problem is tried: the first one in the given order (see set_order) that qualifies.  If none does: the one
 // with the smallest share of failures, provided that share is below one half (a try that fails costs as much as it saves when
 // it passes); otherwise none (-1): no triple is preferred, and all six are tried in their order.  solving: the call belongs to
 // a solve; in the case that no triple qualifies the counts are cleared now and then, so that the triples are looked at again.
-inline int first_set(const Robot& rb, bool solving = false) {
+inline int first_set(const Robot& rb, bool solving = false, const int* ord = KORDER) {
     int best = -1; double share = 0.5;
     for (int i = 0; i < 6; i++) {
-        const int k = KORDER[i]; if (qualifies(rb, k)) return k;
+        const int k = ord[i]; if (qualifies(rb, k)) return k;
         const int f = rb.nf[k].load(std::memory_order_relaxed), n = f + rb.np[k].load(std::memory_order_relaxed);
         if ((double)f / n < share) { share = (double)f / n; best = k; }
     }
@@ -1529,7 +1690,7 @@ int fallback24(const Robot& rb, const double* T, Chain& ch, Work& wk, double* th
         // Neither reduction nor the 16x16 solve modifies the merged rows.
         if (ch.k != *kk) {
             make_chain(rb, *kk, T, ch);
-            equations(rb, ch, wk);
+            build_equations(rb, ch, wk);
         }
         wk.path = 24;
         n4 = roots_q4(rb, wk, th4, regular, &cnd); lasti = i;
@@ -1537,7 +1698,7 @@ int fallback24(const Robot& rb, const double* T, Chain& ch, Work& wk, double* th
         if (cnd < 1e7) break;
     }
     if (bi != lasti) {                                                     // the best one was not the last one computed
-        *kk = fb[bi]; make_chain(rb, *kk, T, ch); equations(rb, ch, wk); wk.path = 24; n4 = roots_q4(rb, wk, th4, regular);
+        *kk = fb[bi]; make_chain(rb, *kk, T, ch); build_equations(rb, ch, wk); wk.path = 24; n4 = roots_q4(rb, wk, th4, regular);
     }
     return n4;
 }
@@ -1572,6 +1733,16 @@ bool near_singular(const Robot& rb, const double* q) {
         } else L[i][j] = v / L[j][j];
     }
     return false;
+}
+
+#include "dq_cases.h"
+
+// The sets in the order in which they are tried for a target of class cls: first those whose hidden angle can come from a Dixon
+// matrix (if dixon is set), then the others, each part in the order KORDER.
+inline void set_order(const Robot& rb, int cls, bool dixon, int* ord) {
+    int n = 0; bool first[6];
+    for (int k = 0; k < 6; k++) first[k] = dixon && dixon_possible(rb, k, cls);
+    for (int pass = 0; pass < 2; pass++) for (int k : KORDER) if (first[k] == (pass == 0)) ord[n++] = k;
 }
 
 // Applied to the final list, after the counting, the merging of duplicates and the ordering.
@@ -1624,6 +1795,49 @@ int recover_solutions(const Robot& rb, const double* T, const Chain& ch, const W
     }
     if (weak) std::copy_n(wf, ns, weak);
     return reduced && (!ns || nc != ns) ? -1 : ns;
+}
+
+// The solutions of a set whose hidden angle came from the Dixon matrix of the loop dl.  At each root the other angles are read
+// from the null vectors of that matrix (dixon_read: one solution, or two that share the root); a root at which this does not
+// apply is read from the eight equations of the set, which are built only then (built).  The rest is as in recover_solutions.
+int recover_dixon(const Robot& rb, const double* T, const Chain& ch, Work& wk, bool& built, const DixonLoop& dl,
+                  const double* th4, int n4, double* Qout, int& nc, bool& cont, unsigned char* weak) {
+    const int kk = ch.k;
+    double cand[MAXC * 6]; nc = 0; cont = false;
+    for (int i = 0; i < n4; i++) {
+        double q[2][6];
+        const int nr = nc + 2 <= MAXC ? dixon_read(dl, th4[i], q) : 0;
+        for (int r = 0; r < nr; r++, nc++) {
+            double* o = cand + 6 * nc;                                         // the order of the joints of the set
+            if (dl.alt) for (int j = 0; j < 6; j++) o[(j + 3) % 6] = q[r][j]; else std::memcpy(o, q[r], sizeof q[r]);
+        }
+        if (nr) continue;
+        if (!built) { build_equations(rb, ch, wk); wk.path = 16; built = true; }
+        double t3[MAXSOL + 1], t5[MAXSOL + 1]; bool sure = false;
+        int k = g_fast ? fast_linear<false>(wk, th4[i], t3, t5, &sure) : 0;
+        if (!sure) k += roots_q3q5(rb, wk, th4[i], t3 + k, t5 + k, &cont);
+        for (int j = 0; j < k; j++) nc = complete(ch, wk.W, t3[j], th4[i], t5[j], cand, nc, &cont);
+    }
+    if (g_stage < 5) return nc;
+    int ns = 0; double rs[32]; bool fl[32]; unsigned char wf[32];
+    for (int i = 0; i < nc; i++) {
+        double q[6];
+        for (int j = 0; j < 6; j++) q[(kk + j) % 6] = cand[i * 6 + j];
+        bool singular = false, flat = false, weakly = false;
+        double res = polish(rb, T, q, singular, &flat, &weakly);
+        if (res >= rb.tol) continue;
+        if (singular) cont = true;
+        for (int j = 0; j < 6; j++) q[j] = wrap(q[j]);
+        int same = -1;
+        for (int s = 0; s < ns && same < 0; s++) {
+            double d2 = 0; for (int j = 0; j < 6; j++) { double d = wrap(q[j] - Qout[s * 6 + j]); d2 += d * d; }
+            if (d2 < 1e-10 || (flat && fl[s] && d2 < 1e-6)) same = s;
+        }
+        if (same >= 0) { if (res < rs[same]) { std::memcpy(Qout + same * 6, q, 6 * sizeof(double)); rs[same] = res; fl[same] = flat; wf[same] = weakly; } }
+        else if (ns < 32) { std::memcpy(Qout + ns * 6, q, 6 * sizeof(double)); rs[ns] = res; fl[ns] = flat; wf[ns] = weakly; ns++; }
+    }
+    if (weak) std::copy_n(wf, ns, weak);
+    return ns;
 }
 
 // The ns solutions in Qout in their fixed order.  mg receives the margin of each solution to the joint limits (zero when the
@@ -1722,22 +1936,51 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info, int force16
         if (info) std::fill_n(info, 7, 0);
         return 0;
     }
+    constexpr bool plain = std::is_void_v<Capture>;                           // an ordinary solve, not a curve query
+    struct Routes { bool was; Routes(bool on) : was(t_routes) { if (on) t_routes = true; } ~Routes() { t_routes = was; } } routes(!plain);
     Work wk; Chain ch; double th4[24]; bool regular = false; int n4 = 0, kk = 0; wk.path = 16; wk.n = 0;
-    const int k16 = g_kept >= 0 ? g_kept : force16 >= -1 ? force16 : first_set(rb, true);
-    if (g_stage < 1) {                                                     // profiling: the equations of the first triple only
-        kk = k16 >= 0 ? k16 : 0; make_chain(rb, kk, T, ch); equations(rb, ch, wk); return wk.n;
-    }
+    double mu_t = 0;
+    const int cls = target_class(rb, T, &mu_t);
+    const int dcls = cls == 0 && mu_t < FIT_MIN ? 4 : cls;                    // for the Dixon loops: the pair 6-1 skew, but not far enough from coplanar
     int nc = 0;
     bool cont = false;
     ch.k = -1;
-    // settle() tests one specific 16x16 triple. Batch workers instead use the
-    // same frozen hint and never update the shared order in the parallel part.
-    const bool try_reduced = (force16 == -2 || tally) && g_kept < 0 && g_path != 24 && g_fast && g_stage >= 5;
+    // settle() tests one specific triple.  Batch workers instead use the same frozen hint and never update the shared order in
+    // the parallel part.
+    const bool may_reduce = (force16 == -2 || tally) && g_kept < 0 && g_path != 24 && g_fast && g_stage >= 5;
+    // A set whose three eliminated joints are a special group: the 4 x 4 problem.  For the sets 1 .. 4 the arm alone decides
+    // (found when the links were set); for the sets 0 and 5 the target joins the joints 6 and 1, and the group can be special
+    // only if these two axes are coplanar and so are those of the other pair of the group.
+    bool special_found = false;
+    if (may_reduce && plain) {
+        Chain sc;
+        for (int k : KORDER) {
+            if (k >= 1 && k <= 4 ? !rb.special[k] : (cls == 0 || rb.pair_kind[k == 0 ? 0 : 4] == 0)) continue;
+            make_chain(rb, k, T, sc);
+            int nr = 0, ncand = 0, degree = 4;
+            const int ns = group_solve(rb, T, sc, Qout, &nr, &ncand, &degree);
+            if (ns == -2) continue;
+            special_found = true;
+            if (ns > 0) return finish_solutions<plain>(rb, Qout, info, output, 4, degree, k, nr, ncand, ns, true);
+        }
+    }
+    // With a special group the problem has fewer than 16 solutions.  The other roots of a Dixon matrix then belong to no
+    // solution, and the count of real roots cannot certify a set: the Dixon matrix is used only where no group is special.
+    const bool use_dixon = plain && g_path != 24 && !rb.any_special && !special_found;
+    int ord[6]; set_order(rb, dcls, use_dixon, ord);
+    const int k16 = g_kept >= 0 ? g_kept : force16 >= -1 ? force16 : first_set(rb, true, ord);
+    if (g_stage < 1) {                                                     // profiling: the equations of the first triple only
+        kk = k16 >= 0 ? k16 : 0; make_chain(rb, kk, T, ch); build_equations(rb, ch, wk); return wk.n;
+    }
+    // The reduction to a quadratic or quartic read from the two write-ups serves the curve query, which observes its pivots.  It
+    // is tried on the first queries of each class of target; once it has worked for a class it is always tried there, and if it
+    // has not worked on RED_PROBE queries of the class it is left out.
+    const bool try_reduced = may_reduce && !plain && rb.red_miss[cls].load(std::memory_order_relaxed) < RED_PROBE;
     if (try_reduced) {
         const int hint = tally ? batch_order : rb.reduced_order.load(std::memory_order_relaxed);
         const int first = hint >= 0 ? hint : std::max(0, k16);
         make_chain(rb, first, T, ch);
-        equations(rb, ch, wk);
+        equations_routes(rb, ch, wk);
         const reduction::Plan plan = reduction::predict(wk, first);
         if (plan.k >= 0) {
             // Keep the original equations when trying a different order, so
@@ -1748,26 +1991,39 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info, int force16
             Work& rows = plan.k == first ? wk : other_wk;
             if (plan.k != first) {
                 make_chain(rb, plan.k, T, active);
-                equations(rb, active, rows);
+                equations_routes(rb, active, rows);
             }
             const int nr = reduction::roots(rows, plan.transpose, th4);
             if (nr > 0) {
                 const int ns = recover_solutions<true>(rb, T, active, rows, th4, nr, Qout, nc, cont);
                 if (ns > 0) {
                     if (!tally && hint != plan.k) rb.reduced_order.store(plan.k, std::memory_order_relaxed);
+                    if (!tally) rb.red_miss[cls].store(-1, std::memory_order_relaxed);
                     return finish_solutions<std::is_void_v<Capture>>(rb, Qout, info, output, rows.n, rows.path, plan.k, nr, nc, ns, true);
                 }
             }
         }
         if (!tally && hint >= 0) rb.reduced_order.store(-1, std::memory_order_relaxed);
+        if (!tally) { const int m = rb.red_miss[cls].load(std::memory_order_relaxed); if (m >= 0) rb.red_miss[cls].store(m + 1, std::memory_order_relaxed); }
     }
     unsigned char weak[32];
     if (g_stage < 5 || g_path == 24) {
         // Profiling: one triple, its 16 x 16 problem or the fallback, and nothing is counted.
         if (g_path != 24 && k16 >= 0) {
             kk = k16;
-            if (ch.k != kk) { make_chain(rb, kk, T, ch); equations(rb, ch, wk); }
+            const bool possible = use_dixon && dixon_possible(rb, kk, dcls);
+            bool built = ch.k == kk;
+            if (!built) { make_chain(rb, kk, T, ch); if (!possible) { build_equations(rb, ch, wk); built = true; } }
             wk.path = 16;
+            int nr = 0; DixonLoop dl;
+            const int m = possible ? dixon_set_roots(rb, T, kk, dcls, ch, th4, &nr, dl) : -1;
+            if (m >= 0) {
+                if (g_stage < 3) return m;
+                const int ns = recover_dixon(rb, T, ch, wk, built, dl, th4, m, Qout, nc, cont, weak);
+                if (g_stage < 5) return ns;
+                return finish_solutions<std::is_void_v<Capture>>(rb, Qout, info, output, built ? wk.n : 4, 16, kk, m, nc, ns, !cont);
+            }
+            if (!built) { build_equations(rb, ch, wk); wk.path = 16; }
             n4 = roots_q4_16(wk, th4, &regular);
         }
         if (!regular) n4 = fallback24(rb, T, ch, wk, th4, &regular, &kk, -1);
@@ -1784,7 +2040,7 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info, int force16
     for (int j = 0; j < 6; j++) preferred[j] = qualifies(rb, j);
     if (k16 >= 0) order[no++] = k16;
     for (int pass = 0; pass < 2; pass++)
-        for (int j : KORDER) if (j != k16 && preferred[j] == (pass == 0)) order[no++] = j;
+        for (int j : ord) if (j != k16 && preferred[j] == (pass == 0)) order[no++] = j;
     const int ntry = free ? no : (k16 >= 0 ? 1 : 0);
     Work w2; Chain c2; c2.k = -1;
     double Q2[32 * 6], th[24]; unsigned char wf2[32];
@@ -1804,12 +2060,25 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info, int force16
         const int j = order[i];
         const bool own = ch.k == j;                                             // the equations of this triple are there already
         Work& w = own ? wk : w2; Chain& c = own ? ch : c2;
-        if (!own) { make_chain(rb, j, T, c); equations(rb, c, w); }
+        // The roots of the hidden angle: from the Dixon matrix of a loop that eliminates a skew pair, if there is one and its
+        // matrix is fit for this target; otherwise from the 16 x 16 problem of the eight equations.  With the Dixon matrix the
+        // eight equations are built only if a root has to be read from them.
+        const bool possible = use_dixon && dixon_possible(rb, j, dcls);
+        bool built = own;
+        if (!own) { make_chain(rb, j, T, c); if (!possible) { build_equations(rb, c, w); built = true; } }
         w.path = 16;
         bool reg = false; int nreal = 0, nc2 = 0; bool cont2 = false;
-        const int m4 = roots_q4_16(w, th, &reg, &nreal);
+        DixonLoop dl;
+        int m4 = possible ? dixon_set_roots(rb, T, j, dcls, c, th, &nreal, dl) : -1;
+        const bool by_dixon = m4 >= 0;
+        if (by_dixon) reg = true;
+        else {
+            if (!built) { build_equations(rb, c, w); w.path = 16; built = true; }
+            m4 = roots_q4_16(w, th, &reg, &nreal);
+        }
         if (!reg) { if (j == k16) first_failed = true; continue; }
-        const int n2 = recover(c, w, m4, nc2, cont2, j == k16);
+        const int n2 = by_dixon ? recover_dixon(rb, T, c, w, built, dl, th, m4, Q2, nc2, cont2, wf2) : recover(c, w, m4, nc2, cont2, j == k16);
+        if (!built) w.n = 4;                                                    // the four equations of the loop
         solved++;
         if (n2 == nreal) {
             // Certified.  A row that an earlier triple has found and this one has not is kept, and the target is then not
@@ -1853,7 +2122,7 @@ int solve(const Robot& rb, const double* T, double* Qout, int* info, int force16
                 for (int i = 0; i < no; i++) {
                     const int j = order[i];
                     if (j == k24) continue;
-                    make_chain(rb, j, T, c2); equations(rb, c2, w2); w2.path = 24;
+                    make_chain(rb, j, T, c2); build_equations(rb, c2, w2); w2.path = 24;
                     bool reg = false; int nc2 = 0; bool cont2 = false;
                     const int m4 = roots_q4(rb, w2, th, &reg);
                     const int n2 = recover(c2, w2, m4, nc2, cont2, false);
@@ -1893,6 +2162,7 @@ bool set_links(Robot& rb, const double* B, const double* Fs) {
     double size = 0;                                                           // the size of the arm: the sum of the lengths of the
     for (int i = 0; i < 6; i++) { const double* t = Fs + 16 * i; size += std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]); }   // six link offsets, which no reach can exceed
     rb.reduced_order.store(-1, std::memory_order_relaxed);
+    if (!g_keep_red) for (auto& m : rb.red_miss) m.store(0, std::memory_order_relaxed);
     rb.size = 1;
     rb.valid = size <= 50;
     if (!rb.valid) return false;
@@ -1906,14 +2176,14 @@ bool set_links(Robot& rb, const double* B, const double* Fs) {
     for (int i = 0; i < 6; i++) {
         unit(Fs + 16 * i, rb.F[i]);
         inv_rigid(rb.F[i], rb.Fi[i]);
+        dq_from44(rb.F[i], rb.gF[i]);
     }
-    Chain ch; double I4[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    for (int k = 0; k < 6; k++) {                                              // left sides that do not depend on the target
-        make_chain(rb, k, I4, ch);
-        if (constA(k)) left_A(rb, ch.G, rb.Lk[k][0]);
-        if (constB(k)) left_B(rb, ch.Gi, rb.Lk[k][1]);
-    }
-    return true;
+    for (int p = 0; p < 5; p++) { rb.pair_kind[p] = (unsigned char)link_kind(rb.F[p]); rb.pair_mu[p] = rb.pair_kind[p] ? 0 : link_moment(rb.F[p]); }
+    for (int g = 0; g < 4; g++) rb.group_tau[g] = group_measure(rb.gF[g + 1], rb.gF[g]);
+    rb.special[0] = rb.special[5] = false;                                     // these two groups hold the pair that the target joins
+    rb.any_special = false;
+    for (int k = 1; k <= 4; k++) { rb.special[k] = rb.pair_kind[k - 1] && rb.pair_kind[k] && group_special(rb.gF[k], rb.gF[k - 1]); rb.any_special |= rb.special[k]; }
+    return true;                                                               // the equations need nothing more from the links
 }
 
 // The first counts, from three random targets of the arm itself: the triple that a solve would try is tried on them until it has
@@ -1927,8 +2197,9 @@ void settle(const Robot& rb) {
     unsigned long long st = 0x9E3779B97F4A7C15ULL;
     auto rnd = [&]() { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (double)(st >> 11) / 9007199254740992.0 * 2 - 1; };
     double Ts[3][16]; bool made = false; int skipped[6] = {0, 0, 0, 0, 0, 0};  // tries of a triple that were not counted
+    int ord[6]; set_order(rb, 0, !rb.any_special, ord);        // random targets: the axes of joints 6 and 1 are skew
     for (int it = 0; it < 18; it++) {
-        const int k = first_set(rb); if (k < 0) return;
+        const int k = first_set(rb, false, ord); if (k < 0) return;
         const int n = rb.np[k].load(std::memory_order_relaxed) + rb.nf[k].load(std::memory_order_relaxed); if (n >= 3) return;
         const int at = n + skipped[k]; if (at >= 3) return;                    // the three targets are used up for this triple
         if (!made) {
@@ -1956,6 +2227,7 @@ API int ufcaik_try_init(const double* B, const double* Fs, void* robot) {
     for (int c = 0; c < 6; c++) rb.lo[c] = rb.hi[c] = 0;                       // no joint limits
     rb.nlim = 0;
     rb.stale.store(0, std::memory_order_relaxed);
+    for (auto& m : rb.red_miss) m.store(0, std::memory_order_relaxed);
     return set_links(rb, B, Fs);
 }
 
@@ -2099,7 +2371,8 @@ API double ufcaik_solve_batch_ex(const void* robot, const double* Ts, int n, dou
         double P[16];
         cnt[i] = unit_target(rb, Ts + 16 * i, P) ? solve(rb, P, Q + (size_t)i * 32 * 6, nullptr, -2, nullptr, output) : -1;
     }
-    const int k = first_set(rb), m = n - n0, nt = std::max(1, nthreads); std::vector<int> tally((size_t)nt * 12, 0);
+    int ord[6]; set_order(rb, 0, !rb.any_special, ord);
+    const int k = first_set(rb, false, ord), m = n - n0, nt = std::max(1, nthreads); std::vector<int> tally((size_t)nt * 12, 0);
     const int batch_order = rb.reduced_order.load(std::memory_order_relaxed);
     auto work = [&](int t, int a, int b) {
         for (int i = a; i < b; i++) {
@@ -2130,13 +2403,15 @@ API void ufcaik_set_stage(int s) { g_stage = s; }
 API void ufcaik_set_fast(int f) { g_fast = f; }
 API void ufcaik_set_path(int p) { g_path = p; }
 API void ufcaik_set_kept(int k) { g_kept = k; }
+API void ufcaik_set_keep_red(int v) { g_keep_red = v; }
 // the kept triples that qualify at present, in the order in which they would be tried (the first one is tried by the next
 // solve); if none qualifies, the one that is tried all the same, if any.  counts: passes [k] and failures [6 + k] of each triple.
 API int ufcaik_triples(const void* robot, int* ks) {
     const Robot& rb = *(const Robot*)robot; int n = 0;
     if (!rb.valid) return 0;
-    for (int i = 0; i < 6; i++) if (qualifies(rb, KORDER[i])) ks[n++] = KORDER[i];
-    if (n == 0) { const int k = first_set(rb); if (k >= 0) ks[n++] = k; }
+    int ord[6]; set_order(rb, 0, !rb.any_special, ord);
+    for (int i = 0; i < 6; i++) if (qualifies(rb, ord[i])) ks[n++] = ord[i];
+    if (n == 0) { const int k = first_set(rb, false, ord); if (k >= 0) ks[n++] = k; }
     return n;
 }
 API void ufcaik_counts(const void* robot, int* c) { const Robot& rb = *(const Robot*)robot; for (int k = 0; k < 6; k++) { c[k] = rb.np[k].load(); c[6 + k] = rb.nf[k].load(); } }

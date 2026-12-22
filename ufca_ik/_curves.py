@@ -335,6 +335,38 @@ class _Unit:
         self.include_near_singular = arm.include_near_singular
 
 
+def covered(points, Q, tol=1e-5):
+    """True if every posture of points lies within tol rad of a row of Q in every joint (angles modulo a turn): the
+    search for the curves has then found no solution that ik has not."""
+    points = np.asarray(points, float).reshape(-1, 6)
+    if not len(points):
+        return True
+    if not len(Q):
+        return False
+    return bool((np.abs(_wrap(points[:, None] - np.asarray(Q)[None])).max(axis=2).min(axis=1) < tol).all())
+
+
+def as_ik(Q, entries, whole, include, info):
+    """What ik_with_curves returns for a target on which the search has found no curve, no undecided posture and no
+    solution that ik has not: the rows Q of ik (all of them, in its order) and the entries of its info, cut to the rows
+    inside the joint limits if whole is not set and without the near-singular rows if include is not set, as finish
+    does it.  Writes the entries of info."""
+    inside, margin, mask = entries['inside'], entries['margin'], entries['near_singular_mask']
+    if not whole:
+        Q, margin, mask = Q[:inside], margin[:inside], mask[:inside]
+    near = bool(mask.any())
+    filtered = 0
+    if near and not include:
+        filtered = int(mask.sum())
+        Q, margin = Q[~mask], margin[~mask]
+        inside = int((margin >= 0).sum())
+        mask = np.zeros(len(Q), dtype=bool)
+    if info is not None:
+        info.update(regular=bool(entries['regular']), path=entries['path'], inside=inside, margin=margin,
+                    near_singular=near, near_singular_mask=mask, filtered_near_singular=filtered, closed=[])
+    return Q, []
+
+
 def finish(arm, T, points, curves, undecided, step, whole, info, include_near_singular, regular, path, limits, order):
     """What ik_with_curves returns: Q, and the list of arrays of the curves. Writes the entries of info.
 
