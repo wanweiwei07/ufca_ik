@@ -353,9 +353,10 @@ milliseconds. For a target without a curve, `ik_with_curves` costs about as much
 The JavaScript implementation has no `ik_with_curves`.
 
 **Files.** The curves need the files `_curves.py` and `_curve_numpy.py` next to the Python modules. The C++
-library must be built with the header files of `cpp/` next to `ufca_ik.cpp`. The files `dq_cases.h`,
-`dq_dixon_table.h`, `normal_roots.h` and `normal_checks.h` are always needed. Without the other headers the library supports
-point queries only. The C functions of the curves are listed at the top of `cpp/ufca_ik.cpp`. The command
+library must be built with the header files of `cpp/` next to `ufca_ik.cpp`. Since version 0.6.4 the files
+`dq_dixon_table.h`, `opp_bound.h`, `wrench_bound.h`, `orbit.h`, `plane_bound.h`, `cross.h`, `bivar.h` and `axes.h`
+are always needed. The files `dq_cases.h`, `normal_roots.h` and `normal_checks.h` are no longer read, because their
+code is now part of `ufca_ik.cpp`. Without the remaining headers the library supports point queries only. The C functions of the curves are listed at the top of `cpp/ufca_ik.cpp`. The command
 `python benchmark/check_curves.py --cpp` checks both implementations of an installed package.
 
 ## Questions and answers
