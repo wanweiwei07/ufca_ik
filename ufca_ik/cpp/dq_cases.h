@@ -1,4 +1,4 @@
-// The loop in dual quaternions: the two cases that need less than the eight equations of a group of three joints.
+// The loop in dual quaternions: smaller elimination problems and the half-turn symmetry of a retained triple.
 // Included by ufca_ik.cpp inside its namespace, after the solver's own routines.
 //
 //   group_solve       a set whose three eliminated joints are a special group (their axes pass through one point or are all
@@ -11,6 +11,8 @@
 //   dixon_read        at a root, the three other angles from the null vectors of the Dixon matrix (one solution, or two that
 //                     share the root) and the eliminated pair
 //                     from the coordinates of the left side in the span of the pair: linear, without iteration.
+//   paired_octic      a half-turn symmetry verified on all link coefficients. The even and odd parts of the eight
+//                     equations separate, giving an octic whose real roots lift to pairs of solutions.
 #include "dq_dixon_table.h"
 
 // The axes of two neighbouring joints, the z axis before a link G and the z axis after it: 0 skew, 1 meeting, 2 parallel,
@@ -112,9 +114,15 @@ inline bool group_special(const double* g1, const double* g6) {
 // With the middle angle hidden,  K(q4) m = 0,  K = K0 cos(q4/2) + K1 sin(q4/2)  4 x 4,  m = (c3 c5, c3 s5, s3 c5, s3 s5).
 // The roots are at most four; the outer angles come from the null vector, which is a product (two solutions that share the
 // hidden angle are the two products in a null space of dimension two), and the eliminated joints from complete().
-// Anything uncertain rejects the result: returns the number of solutions in Qout, -1 if the result is rejected, -2 if the
-// group is not special.
-int group_solve(const Robot& rb, const double* T, const Chain& ch, double* Qout, int* nroots, int* ncand, int* degree) {
+// Anything uncertain rejects the result: returns the number of solutions in Qout (0: certainly none), -1 if the result is
+// rejected, -2 if the group is not special.
+// A solution near a singularity (from 0.6.2): it rejects the result only if a root that is counted once may be one half of a
+// double root.  A double root comes out of the eigenvalue computation as two roots about 1e-7 rad apart; each then gives
+// one solution although the root carries two, and solutions are lost.  The sign of it is a matrix at the root whose third
+// pivot is small: below 1e-5 of the first, or below the error bound of a double root.  Before 0.6.2 every solution near a
+// singularity rejected the result, and the target was solved again by the eight equations, which returned the same
+// solutions at ten times the cost.  *near is set if a returned solution is near a singularity.
+int group_solve(const Robot& rb, const double* T, const Chain& ch, double* Qout, int* nroots, int* ncand, int* degree, bool* near, bool quick = false) {
     double P[8][8], basis[8][8], N[8][8];
     group_poses(ch.g[0], ch.g[5], P);
     if (span8(P, 8, basis) != 4 || complement8(basis, 4, N) != 4) return -2;
@@ -155,6 +163,9 @@ int group_solve(const Robot& rb, const double* T, const Chain& ch, double* Qout,
     }
     *nroots = n4; *degree = at_i >= 2 ? 2 : 4;
     double cand[64 * 6]; int nc = 0; bool cont = false;
+    int products = 0;                                                                           // real product vectors found
+    bool split = false;                                                                         // a root counted once may be half of a double root
+    const double split_tol = std::max(1e-5, slack);
     for (int r = 0; r < n4;) {
         // Roots closer than 1e-9 are one root.  Two solutions can share it: the matrix then has a null space of dimension two,
         // and the products in it are the two roots of a quadratic.  Three or more, or a null space of another dimension than
@@ -171,6 +182,7 @@ int group_solve(const Robot& rb, const double* T, const Chain& ch, double* Qout,
             for (int i = k; i < 4; i++) for (int j = k; j < 4; j++) if (std::fabs(U[i][j]) > big) { big = std::fabs(U[i][j]); pi = i; pj = j; }
             if (k == 0) piv0 = big;
             if (!(big > 1e-7 * piv0) || piv0 == 0) return -1;                    // more solutions share this angle than it has roots
+            if (mult == 1 && k == 2 && !(big > split_tol * piv0)) split = true;
             if (pi != k) for (int j = 0; j < 4; j++) std::swap(U[k][j], U[pi][j]);
             if (pj != k) { for (int i = 0; i < 4; i++) std::swap(U[i][k], U[i][pj]); std::swap(cp[k], cp[pj]); }
             for (int i = k + 1; i < 4; i++) { const double f = U[i][k] / U[k][k]; for (int j = k; j < 4; j++) U[i][j] -= f * U[k][j]; }
@@ -202,6 +214,7 @@ int group_solve(const Robot& rb, const double* T, const Chain& ch, double* Qout,
                 nm = 2;
             }
         }
+        products += nm;
         for (int v = 0; v < nm; v++) {
             const double* m = ms[v];
             const double* u3 = m[0] * m[0] + m[2] * m[2] >= m[1] * m[1] + m[3] * m[3] ? m : m + 1;   // (c3, s3) times c5 or s5: entries 0, 2 or 1, 3
@@ -220,8 +233,9 @@ int group_solve(const Robot& rb, const double* T, const Chain& ch, double* Qout,
         double q[6];
         for (int j = 0; j < 6; j++) q[(ch.k + j) % 6] = cand[i * 6 + j];
         bool singular = false;
-        const double res = polish(rb, T, q, singular);
-        if (!(res < rb.tol) || singular || near_singular(rb, q)) return -1;
+        const double res = polish(rb, T, q, singular, nullptr, nullptr, quick);
+        if (!(res < rb.tol) || singular) return -1;
+        if (!*near && near_singular(rb, q)) { if (split) return -1; *near = true; }
         for (int j = 0; j < 6; j++) q[j] = wrap(q[j]);
         for (int s = 0; s < ns; s++) {
             double d2 = 0; for (int j = 0; j < 6; j++) { const double d = wrap(q[j] - Qout[s * 6 + j]); d2 += d * d; }
@@ -230,7 +244,8 @@ int group_solve(const Robot& rb, const double* T, const Chain& ch, double* Qout,
         if (ns >= 32) return -1;
         std::memcpy(Qout + ns * 6, q, 6 * sizeof(double)); ns++;
     }
-    return ns ? ns : -1;
+    // No real product vector at all: the 4 x 4 problem, which loses nothing for a special group, has no real solution.
+    return ns ? ns : products ? -1 : 0;
 }
 
 // ------------------------------------------------------------------------------------------------ a skew pair: Dixon
@@ -482,7 +497,7 @@ inline bool inverse6(const double* A, double* Ai) {
 // of the rows of K, the companion matrix restricted to the complement [[I, Yp'], [I, -Yp']] / sqrt(2) is 16 x 16.
 // nreal: the number of eigenvalues that count as real, -1 if one is too close to tell (as in roots_q4_16).
 // Returns the number of roots in th, or -1 if the matrix is not fit for this target (limit: the condition number of L).
-int dixon_roots16(const double D[5][36], double* th, int* nreal, double limit) {
+int dixon_roots16(const double D[5][36], double* th, int* nreal, double limit, RootSpectrum* spectrum = nullptr) {
     static const double BIN[5][5] = {{1, 0, 0, 0, 0}, {1, 1, 0, 0, 0}, {1, 2, 1, 0, 0}, {1, 3, 3, 1, 0}, {1, 4, 6, 4, 1}};
     double best = 1e300, bt = 0, delta = 0, binv[36];
     for (int i = 0; i < 4; i++) {
@@ -511,12 +526,18 @@ int dixon_roots16(const double D[5][36], double* th, int* nreal, double limit) {
     for (int e = 0; e < 36; e++) { E[e] = X[0][e] - X[2][e]; F[e] = X[1][e] - X[3][e]; }
     for (int i = 0; i < 6; i++) E[7 * i] += 1;
     for (int r = 0; r < 6; r++) for (int c = 0; c < 6; c++) { K[r][c] = E[6 * r + c]; K[r][6 + c] = F[6 * r + c]; K[6 + r][c] = F[6 * r + c]; K[6 + r][6 + c] = -E[6 * r + c]; }
-    double yp[4][12], n2[12], first = 0;
+    // The independent rows of K, nr of them.  Four in general: the roots +-i then have four eigenvectors each.  Two, or none,
+    // on an arm in which the joint between two axes can bring them onto one line: a product of three joint factors then
+    // vanishes at +-i for every target, and the roots +-i have five or six eigenvectors each.  The null space of K is taken
+    // out as it is, and the matrix that is left is (12 + nr) square.
+    double yp[4][12], n2[12], first = 0, size2 = 1;
+    for (int m = 0; m < 4; m++) for (int e = 0; e < 36; e++) size2 = std::max(size2, X[m][e] * X[m][e]);
     for (int r = 0; r < 12; r++) { double v = 0; for (int c = 0; c < 12; c++) v += K[r][c] * K[r][c]; n2[r] = v; }
+    int nr = 4;
     for (int j = 0; j < 4; j++) {
         int p = 0; for (int r = 1; r < 12; r++) if (n2[r] > n2[p]) p = r;
-        if (j == 0) first = n2[p];
-        if (!(n2[p] > 1e-16 * first)) return -1;
+        if (j == 0) { first = n2[p]; if (!(first > 1e-16 * size2)) { nr = 0; break; } }      // K vanishes against the matrices it is made of
+        if (!(n2[p] > 1e-16 * first)) { nr = j; break; }
         for (int pass = 0; pass < 2; pass++) for (int i = 0; i < j; i++) { double d = 0; for (int c = 0; c < 12; c++) d += K[p][c] * yp[i][c]; for (int c = 0; c < 12; c++) K[p][c] -= d * yp[i][c]; }
         double v = 0; for (int c = 0; c < 12; c++) v += K[p][c] * K[p][c];
         if (!(v > 1e-16 * first)) return -1;
@@ -529,37 +550,42 @@ int dixon_roots16(const double D[5][36], double* th, int* nreal, double limit) {
             n2[r] = w;
         }
     }
-    for (int r = 0; r < 12; r++) if (n2[r] > 1e-16 * first) return -1;   // more than four independent rows: other roots at +-i
+    if (nr == 4) { for (int r = 0; r < 12; r++) if (n2[r] > 1e-16 * first) return -1; }   // more than four independent rows: other roots at +-i
+    else if (nr & 1) return -1;                                                // the rows of K come in pairs
+    const int n = 12 + nr;                                                     // the size of the matrix that is left
     double A[256]; std::memset(A, 0, sizeof A);
-    for (int i = 0; i < 6; i++) A[16 * i + 6 + i] = 1;
+    for (int i = 0; i < 6; i++) A[n * i + 6 + i] = 1;
     for (int r = 0; r < 6; r++) for (int c = 0; c < 6; c++) {
-        A[16 * (6 + r) + c] = 0.5 * ((r == c) - X[0][6 * r + c] - X[2][6 * r + c]);
-        A[16 * (6 + r) + 6 + c] = -0.5 * (X[1][6 * r + c] + X[3][6 * r + c]);
+        A[n * (6 + r) + c] = 0.5 * ((r == c) - X[0][6 * r + c] - X[2][6 * r + c]);
+        A[n * (6 + r) + 6 + c] = -0.5 * (X[1][6 * r + c] + X[3][6 * r + c]);
     }
-    for (int r = 0; r < 6; r++) for (int j = 0; j < 4; j++) {
+    for (int r = 0; r < 6; r++) for (int j = 0; j < nr; j++) {
         double v = 0; for (int c = 0; c < 6; c++) v += E[6 * r + c] * yp[j][c] + F[6 * r + c] * yp[j][6 + c];
-        A[16 * (6 + r) + 12 + j] = -0.5 * v;
+        A[n * (6 + r) + 12 + j] = -0.5 * v;
     }
-    for (int j = 0; j < 4; j++) for (int c = 0; c < 6; c++) {
+    for (int j = 0; j < nr; j++) for (int c = 0; c < 6; c++) {
         double a = 0, b = 0;
         for (int r = 0; r < 6; r++) { a += yp[j][6 + r] * ((r == c) + X[0][6 * r + c] + X[2][6 * r + c]); b += yp[j][6 + r] * (X[1][6 * r + c] + X[3][6 * r + c]); }
-        A[16 * (12 + j) + c] = 0.5 * a; A[16 * (12 + j) + 6 + c] = 0.5 * b;
+        A[n * (12 + j) + c] = 0.5 * a; A[n * (12 + j) + 6 + c] = 0.5 * b;
     }
     double SY[12][4];
-    for (int r = 0; r < 6; r++) for (int j = 0; j < 4; j++) {
+    for (int r = 0; r < 6; r++) for (int j = 0; j < nr; j++) {
         SY[r][j] = 2 * yp[j][6 + r];
         double v = 0; for (int c = 0; c < 6; c++) v += (-(r == c) + X[0][6 * r + c] - X[2][6 * r + c]) * yp[j][c] + F[6 * r + c] * yp[j][6 + c];
         SY[6 + r][j] = v;
     }
-    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { double v = 0; for (int r = 0; r < 12; r++) v += yp[i][r] * SY[r][j]; A[16 * (12 + i) + 12 + j] = 0.5 * v; }
+    for (int i = 0; i < nr; i++) for (int j = 0; j < nr; j++) { double v = 0; for (int r = 0; r < 12; r++) v += yp[i][r] * SY[r][j]; A[n * (12 + i) + 12 + j] = 0.5 * v; }
     double wr[16], wi[16];
-    balanc(A, 16); elmhes(A, 16);
-    if (!hqr(A, 16, wr, wi)) return -1;
+    balanc(A, n); elmhes(A, n);
+    if (!hqr(A, n, wr, wi)) return -1;
     const double slack = 4 * best * std::sqrt(std::numeric_limits<double>::epsilon());
     int k = 0; bool doubt = false;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < n; i++) {
         const double im = 2 * std::fabs(wi[i]) / (1 + wr[i] * wr[i] + wi[i] * wi[i]);
-        if (im <= ROOT_TOL) th[k++] = wrap(delta + 2 * std::atan(wr[i]));
+        if (im <= ROOT_TOL) {
+            if (spectrum) spectrum->put(k, wr[i], wi[i], 1., delta, slack);
+            th[k++] = wrap(delta + 2 * std::atan(wr[i]));
+        }
         else if (im <= ROOT_TOL + slack) doubt = true;
     }
     *nreal = doubt ? -1 : k;
@@ -579,12 +605,37 @@ inline bool pair_skew(const Robot& rb, int p, int cls) { return p == 5 ? cls == 
 // loop that starts three joints later (alt = 1).  Each of the two loops eliminates its last two joints.
 inline int dixon_pair(int j, int alt) { return ((alt ? j + 3 : j) + 4) % 6; }
 
+// How far the joints g + 1, g + 2, g + 3 are from a group in which the middle joint can bring the axes of the two outer joints
+// onto one line (0 if it can; such a posture is singular).  ga: the link between the first two joints, gb: the link between
+// the last two.  With i the imaginary unit, a joint at tan(q / 2) = +-i is the factor 1 +- i k, and (1 + i k)(1 - i k) = 0.
+// The product  (1 + i k) ga e gb (1 + s i k),  e = 1 or k, s = -1 for the same direction of the two axes and +1 for opposite
+// directions, is  X - s k X k + i (k X + s X k)  with X = ga e gb.  It vanishes for a real angle of the middle joint if its
+// values for e = 1 and e = k are dependent over the reals: the measure is the smaller singular value of these two vectors of
+// 16 numbers.  Where it vanishes the whole left side of a loop vanishes for every target: a root that belongs to no solution.
+inline double fold_measure(const double* ga, const double* gb) {
+    double X[2][8], t[8]; dqmul(ga, gb, X[0]); dq_kright(ga, 1, t); dqmul(t, gb, X[1]);
+    double best = 1e300;
+    for (int s = -1; s <= 1; s += 2) {
+        double P[2][16];
+        for (int e = 0; e < 2; e++) {
+            double kx[8], xk[8], kxk[8]; dq_kleft(X[e], 1, kx); dq_kright(X[e], 1, xk); dq_kright(kx, 1, kxk);
+            for (int c = 0; c < 8; c++) { P[e][c] = X[e][c] - s * kxk[c]; P[e][8 + c] = kx[c] + s * xk[c]; }
+        }
+        double uu = 0, vv = 0, uv = 0;
+        for (int c = 0; c < 16; c++) { uu += P[0][c] * P[0][c]; vv += P[1][c] * P[1][c]; uv += P[0][c] * P[1][c]; }
+        const double lam = 0.5 * ((uu + vv) - std::sqrt((uu - vv) * (uu - vv) + 4 * uv * uv));
+        best = std::min(best, std::sqrt(std::max(lam, 0.0)));
+    }
+    return best;
+}
+
 // A Dixon matrix is singular for every angle if the eliminated pair is coplanar or the three unknown joints of the loop (the
 // left joints other than the hidden one) are a special group, and it is badly conditioned near these cases.  The three unknown
 // joints start at the joint g + 1; if the target does not enter this group (g <= 3), it must be far enough from special.
+// The same holds if the middle one of the three unknown joints can bring the axes of the two others onto one line (fold_tau).
 inline bool dixon_usable(const Robot& rb, int j, int alt, int cls) {
     const int g = alt ? (j + 4) % 6 : j;
-    return pair_skew(rb, dixon_pair(j, alt), cls) && (g > 3 || rb.group_tau[g] >= FIT_MIN);
+    return pair_skew(rb, dixon_pair(j, alt), cls) && (g > 3 || (rb.group_tau[g] >= FIT_MIN && rb.fold_tau[g] >= FIT_MIN));
 }
 // Whether the hidden angle of set j can come from a Dixon matrix.
 inline bool dixon_possible(const Robot& rb, int j, int cls) { return dixon_usable(rb, j, 0, cls) || dixon_usable(rb, j, 1, cls); }
@@ -592,7 +643,8 @@ inline bool dixon_possible(const Robot& rb, int j, int cls) { return dixon_usabl
 // The roots of the hidden angle of set j (joint j + 4, counted from 1) by the Dixon matrix of one of its two loops, and in dl
 // what the loop keeps for reading the solutions (see dixon_read).  cj: the chain of set j.  Returns -1 if no loop can be used
 // or the matrix is not fit for this target; the caller then solves the 16 x 16 problem of the eight equations.
-int dixon_set_roots(const Robot& rb, const double* T, int j, int cls, const Chain& cj, double* th, int* nreal, DixonLoop& dl) {
+int dixon_set_roots(const Robot& rb, const double* T, int j, int cls, const Chain& cj, double* th, int* nreal, DixonLoop& dl,
+                    RootSpectrum* spectrum = nullptr) {
     for (int alt = 0; alt < 2; alt++) {
         if (!dixon_usable(rb, j, alt, cls)) continue;
         const int L = alt ? (j + 3) % 6 : j;
@@ -605,8 +657,792 @@ int dixon_set_roots(const Robot& rb, const double* T, int j, int cls, const Chai
         } else { std::memcpy(dl.C, C, sizeof C); std::memcpy(dl.Bq, Bq, sizeof Bq); }
         dl.alt = alt;
         dixon_matrix(dl.C, dl.D);
-        const int n = dixon_roots16(dl.D, th, nreal, DIXON_LIMIT);
+        const int n = dixon_roots16(dl.D, th, nreal, DIXON_LIMIT, spectrum);
         if (n >= 0) return n;
     }
     return -1;
 }
+
+// -------------------------------------------------------------- paired solutions
+// G maps e(q2) x e(q3) x e(q4) to the dual quaternion F1 z2 F2 z3 F3 z4, with
+// e(q) = (cos(q/2), sin(q/2)). H is left multiplication by the quaternion k.
+// If G (M2 x M3 x M4) = +/- H G with orthogonal factors, increasing q1 by pi
+// and applying the three factors preserves FK, independently of the target.
+// Here x in a tensor expression denotes the Kronecker product.
+namespace paired_octic {
+constexpr int SET = 2;                       // retain q5, q6, q1 in that order
+constexpr double EPS = std::numeric_limits<double>::epsilon();
+
+bool initialize(Robot& rb) {
+    double G[64], HG[64], X[8 * 16] = {};
+    for (int j = 0; j < 8; ++j) {
+        double a[8], tmp[8], h[8];
+        std::copy_n(rb.gF[0], 8, a);
+        for (int k = 0; k < 3; ++k) {
+            if (j & (4 >> k)) { dq_kright(a, 1, tmp); std::copy_n(tmp, 8, a); }
+            if (k < 2) { dqmul(a, rb.gF[k + 1], tmp); std::copy_n(tmp, 8, a); }
+        }
+        dq_kleft(a, 1, h);
+        for (int i = 0; i < 8; ++i) {
+            G[8*i+j] = a[i];
+            X[16*i+j] = HG[8*i+j] = h[i];
+        }
+        X[16*j+8+j] = 1;
+    }
+    double A[64]; std::copy_n(G, 64, A);
+    if (!(solve_cond(A, 8, X, 8) < 1e8)) return false;
+
+    for (int i=0;i<8;++i) std::copy_n(X+16*i+8,8,rb.pair_inv+8*i);
+    // Vary one pair of bits at a time around the largest entry of G^-1 H G.
+    // Each slice must be a scalar multiple of the corresponding 2x2 factor.
+    int row = 0, col = 0; double best = 0;
+    for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) {
+        const double v = std::fabs(X[16*i+j]);
+        if (v > best) { best = v; row = i; col = j; }
+    }
+    double M[3][2][2];
+    for (int k = 0; k < 3; ++k) {
+        const int bit = 4 >> k, i = row & ~bit, j = col & ~bit;
+        double x = X[16*i+j], y = X[16*(i+bit)+j];
+        const double len = std::sqrt(x*x + y*y);
+        if (!(len > 1e-10)) return false;
+        const double sign = std::copysign(1., x*X[16*(i+bit)+j+bit] - y*X[16*i+j+bit]);
+        x /= len; y /= len;
+        M[k][0][0] = x; M[k][1][0] = y; M[k][0][1] = -sign*y; M[k][1][1] = sign*x;
+        rb.pair_sign[k] = sign;
+        rb.pair_offset[k] = wrap(2 * std::atan2(y, x));
+    }
+
+    // Check all 64 original coefficients, allowing one overall projective sign.
+    double plus = 0, minus = 0;
+    for (int j = 0; j < 8; ++j) {
+        double column[8];
+        for (int k = 0; k < 8; ++k)
+            column[k] = M[0][k>>2][j>>2] * M[1][(k>>1)&1][(j>>1)&1] * M[2][k&1][j&1];
+        for (int i = 0; i < 8; ++i) {
+            double a = 0;
+            for (int k = 0; k < 8; ++k) a += G[8*i+k] * column[k];
+            if (!std::isfinite(a)) return false;
+            plus = std::max(plus, std::fabs(a - HG[8*i+j]));
+            minus = std::max(minus, std::fabs(a + HG[8*i+j]));
+        }
+    }
+    return std::min(plus, minus) < 128 * EPS;
+}
+
+// Each equation is a + b cos(q1) + c sin(q1), with a,b,c in the nine
+// products of (1,cos,sin) for q5 and q6. Verify rank [b c | a] = 6 + 2
+// and that the row space splits into its odd and even parts.
+struct Split { double even[2][9], odd[6][18]; bool reliable; bool chart=false; };
+
+bool split(const Work& w, Split& s) {
+    if (w.n < 8) return false;
+    double A[MAXR][27];
+    for (int i = 0; i < w.n; ++i) for (int j = 0; j < 9; ++j) {
+        const double* r = w.R + 27*i + 3*j;
+        A[i][2*j] = r[1]; A[i][2*j+1] = r[2]; A[i][18+j] = r[0];
+    }
+    for (int k = 0; k < 8; ++k) {
+        const int begin = k < 6 ? 0 : 18, end = k < 6 ? 18 : 27;
+        double norm = 0; int pivot = k;
+        for (int i = k; i < w.n; ++i) {
+            double d = 0;
+            for (int j = begin; j < end; ++j) d += A[i][j]*A[i][j];
+            if (d > norm) { norm = d; pivot = i; }
+        }
+        if (!(norm > 1e-16)) return false;
+        const double scale = 1 / std::sqrt(norm);
+        for (int j = 0; j < 27; ++j) { std::swap(A[k][j], A[pivot][j]); A[k][j] *= scale; }
+        for (int i = k + 1; i < w.n; ++i) {
+            double d = 0;
+            for (int j = begin; j < end; ++j) d += A[i][j]*A[k][j];
+            for (int j = 0; j < 27; ++j) A[i][j] -= d*A[k][j];
+        }
+        if (k == 5) for (int i = 6; i < w.n; ++i) {
+            double d = 0;
+            for (int j = 0; j < 18; ++j) d += A[i][j]*A[i][j];
+            if (!(d < 1e-24)) return false;
+        }
+    }
+    // Propagate odd coefficients through the last two row operations
+    // as well, so a small pivot cannot silently amplify the odd residue.
+    s.reliable=true;
+    for(int i=6;i<8;++i) {
+        double n=0;
+        for(int j=0;j<18;++j)n+=A[i][j]*A[i][j];
+        if(!(n<1.e-26))s.reliable=false;
+    }
+    for (int i = 0; i < 2; ++i) std::copy_n(A[i+6] + 18, 9, s.even[i]);
+    for (int i = 0; i < 6; ++i) std::copy_n(A[i], 18, s.odd[i]);
+    for (int i = 0; i < w.n; ++i) {
+        const double* z = w.R + 27*i;
+        double a = 0, b = 0, err = 0;
+        for (int j = 0; j < 9; ++j) { a += s.even[0][j]*z[3*j]; b += s.even[1][j]*z[3*j]; }
+        for (int j = 0; j < 9; ++j) {
+            const double y = z[3*j] - a*s.even[0][j] - b*s.even[1][j];
+            err += y*y;
+        }
+        if (!(err < 1e-23)) return false;
+    }
+    return true;
+}
+
+// The two even equations annihilate (1,cos(q5),sin(q5)) at the given q6.
+inline void cross_at(const Split& s, double c, double z, double* v) {
+    double u[2][3];
+    for (int i = 0; i < 2; ++i) for (int j = 0; j < 3; ++j) {
+        const double* e = s.even[i] + 3*j;
+        u[i][j] = e[0] + c*e[1] + z*e[2];
+    }
+    for (int k = 0; k < 3; ++k) {
+        const int f = (k + 1) % 3, g = (k + 2) % 3;
+        v[k] = u[0][f]*u[1][g] - u[0][g]*u[1][f];
+    }
+}
+
+// If z_j are distinct approximate roots, the monic polynomial is the
+// characteristic polynomial of diag(z) - w 1^T, w_j=P(z_j)/(P8 prod_{k!=j}(z_j-z_k)).
+// Disjoint Gershgorin disks enlarged to radius 8 |w_j| about z_j each contain
+// one root. Include a floating-point allowance for Horner evaluation. Reject
+// overlapping disks and any ambiguous real/complex decision.
+int separated_roots(const double* P, double shift, const double* re, const double* im, double* angles) {
+    double radius[8]; int n = 0;
+    for (int j = 0; j < 8; ++j) {
+        const double x = re[j], y = im[j], absz = std::sqrt(x*x + y*y);
+        double a = P[8], b = 0, den = P[8]*P[8], size = std::fabs(P[8]);
+        for (int k = 7; k >= 0; --k) {
+            const double u = a*x - b*y + P[k];
+            b = a*y + b*x; a = u; size = size*absz + std::fabs(P[k]);
+            if (k != j) {
+                const double dx = x - re[k], dy = y - im[k];
+                den *= dx*dx + dy*dy;
+            }
+        }
+        if (!(den > 0 && std::isfinite(den))) return -1;
+        radius[j] = 8 * (std::sqrt(a*a + b*b) + 64*EPS*size) / std::sqrt(den);
+        if (!std::isfinite(radius[j])) return -1;
+        if (y == 0) angles[n++] = wrap(shift + 2*std::atan(x));
+        else if (std::fabs(y) <= radius[j] || 2*std::fabs(y) <= ROOT_TOL*(1+x*x+y*y)) return -1;
+        for (int k = 0; k < j; ++k) {
+            const double dx = x - re[k], dy = y - im[k], sum = radius[j] + radius[k];
+            if (!(dx*dx + dy*dy > sum*sum)) return -1;
+        }
+    }
+    return n;
+}
+
+// v = u0 x u1 must lie on the cone v0^2 = v1^2 + v2^2. Choose the pole of
+// the half-angle substitution away from the roots, then form the octic.
+
+struct Roots8 {
+    int separated=-1;
+    double re[8],im[8],p[9],shift,vnorm[5];
+    bool valid = false;
+};
+inline void local_coeff(const Split& s, double angle, double* p, double* vnorm) {
+    const double c=std::cos(angle), z=std::sin(angle);
+    double u[2][3][3], v[3][5]={};
+    for (int i=0; i<2; ++i) for(int j=0;j<3;++j) {
+        const double* e=s.even[i]+3*j;
+        const double a=c*e[1]+z*e[2];
+        u[i][j][0]=e[0]+a; u[i][j][1]=2*(c*e[2]-z*e[1]); u[i][j][2]=e[0]-a;
+    }
+    for(int k=0;k<3;++k){
+        const int f=(k+1)%3,g=(k+2)%3;
+        for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+            v[k][i+j]+=u[0][f][i]*u[1][g][j]-u[0][g][i]*u[1][f][j];
+    }
+    for(int i=0;i<5;++i) {
+        vnorm[i]=std::abs(v[0][i])+std::abs(v[1][i])+std::abs(v[2][i]);
+        for(int j=0;j<5;++j)
+            p[i+j]+=v[0][i]*v[0][j]-v[1][i]*v[1][j]-v[2][i]*v[2][j];
+    }
+}
+struct Arc { double q,r; int n; };
+struct Cone {
+    double x[8],y[8],w[8]; int used=0;
+    Arc arc[8]; int n=0;
+    bool insert(double a,double b,double r) {
+        if(!(r>=0 && std::isfinite(r) && std::isfinite(a) && std::isfinite(b))) return false;
+        for(int i=0;i<used;++i){
+            double dx=x[i]-a, dy=y[i]-b, dr=w[i]+r;
+            if(!(dx*dx+dy*dy>dr*dr)) return false;
+        }
+        x[used]=a; y[used]=b; w[used++]=r; return true;
+    }
+// Rotate the half-angle chart to the real part of this conjugate pair.
+    // Count one non-real root by Taylor dominance in this local chart.
+    // The mapped disk is inserted back in the common chart for disjointness.
+    bool local_nonreal(const Split& s,const Roots8& a,double x,double y){
+        if(!(std::abs(x)<8. && std::abs(y)<1.))return false;
+        const double mid=wrap(a.shift+2*std::atan(x));
+        const double t=std::tan(.5*wrap(mid-a.shift)), b=1.+t*x, c=t*y;
+        const double den=b*b+c*c;
+        const double u=((x-t)*b+y*c)/den, v=(y*b-(x-t)*c)/den;
+        if(!(std::abs(u)<0.1 && std::abs(v)>1.e-5 && std::abs(v)<0.2))return false;
+        double p[9]={},vn[5]; local_coeff(s,mid,p,vn);
+        double re[9]={},im[9]={};
+        for(int i=8;i>=0;--i){
+            for(int k=8-i;k>=0;--k) {
+                const double tmp=re[k]*u-im[k]*v+(k?re[k-1]:p[i]);
+                im[k]=im[k]*u+re[k]*v+(k?im[k-1]:0.);
+                re[k]=tmp;
+            }
+        }
+        double h[9];for(int i=0;i<=8;i++)h[i]=std::hypot(re[i],im[i]);
+        const double cap=.25*std::abs(v),rho=std::hypot(u,v)+cap;
+        double V=0,mag=0;
+        for(int j=4;j>=0;--j)V=V*rho+vn[j];
+        for(int j=8;j>=0;--j)mag=mag*rho+std::abs(p[j]);
+        const double w=(1+rho)*(1+rho),delta=2.e-13*w*w;
+        const double eps=delta*(2*V+delta)+1.e-13*mag;
+        const double r=4*(h[0]+eps)/h[1];
+        if(!(r>0 && r<cap))return false;
+        double rest=0;
+        for(int k=8;k>=2;k--)rest=rest*r+h[k];
+        if(!(h[1]*r > h[0]+eps+r*r*rest))return false;
+        const double l=std::hypot(1-t*u,t*v),m=l-std::abs(t)*r;
+        if(!(m>0.01))return false;
+        const double R=r*(1+t*t)/(l*m)+2.e-13*(1+std::abs(x)+std::abs(y));
+        return R<std::abs(y) && insert(x,y,R);
+    }
+
+    bool census(const Split& s,const Roots8& a,double gap=.00055,double single=2.e-11) {
+        if (!a.valid) return false;
+        bool accounted[8]={};
+        double q[8];
+        for(int i=0;i<8;++i) {
+            const double x=a.re[i], y=a.im[i];
+            if (!std::isfinite(x+y)) return false;
+            if (2*std::abs(y) <= ROOT_TOL*(1+x*x+y*y)) {
+                q[i]=wrap(a.shift+2*std::atan(x)); continue;
+            }
+            // Pure non-real roots. Taylor dominance on a disk avoiding R.
+            double vr=a.p[8],vi=0,dr=0,di=0;
+            const double az=std::sqrt(x*x+y*y);
+            double mag=std::abs(a.p[8]),dm=0,hh=0;
+            for(int j=7;j>=0;--j){
+                double tmp=dr*x-di*y+vr; di=dr*y+di*x+vi; dr=tmp;
+                tmp=vr*x-vi*y+a.p[j]; vi=vr*y+vi*x; vr=tmp;
+                hh=hh*az+dm; dm=dm*az+mag; mag=mag*az+std::abs(a.p[j]);
+            }
+            const double slope=std::sqrt(dr*dr+di*di);
+            // Budget formation error before the subtractive squares.
+            // Use the largest allowed radius in the budget, independently
+            // of the final radius. Degree eight bounds the curvature
+            // increase on this disk by (1.01)^6 < 1.062.
+            const double cap=.01*std::abs(y),rho=az+cap;
+            double V=0;
+            for (int j=4;j>=0;--j) V=V*rho+a.vnorm[j];
+            const double t=(1+rho)*(1+rho),delta=2e-13*t*t;
+            const double err=std::hypot(vr,vi)+1.e-13*mag+delta*(2*V+delta);
+            const double r=4*err/slope;
+            if(!(0<r && r<cap && err+1.062*hh*r*r < slope*r && 4*r*hh<slope && insert(x,y,r)) && !(s.chart && local_nonreal(s,a,x,y))) return false;
+            accounted[i]=true;
+        }
+        for(int i=0;i<8;++i)if(!accounted[i]){
+            int k=1;
+            double mid=q[i];
+            for(int j=i+1;j<8;++j)if(!accounted[j]){
+                double diff=wrap(q[j]-q[i]);
+                if (std::abs(diff)<gap) {mid+=diff; ++k; accounted[j]=true;}
+            }
+            mid=wrap(q[i]+(mid-q[i])/k);
+            double p[9]={},v[5];
+            local_coeff(s,mid,p,v);
+            double r=single;
+            if (k>1) r=2.e-8;
+            bool ok=false;
+            for(;r<gap;r*=1.75) {
+                double sum=0,vn=0;
+                for(int j=8;j>=0;--j) sum=sum*r+(j==k?0:std::abs(p[j]));
+                for(int j=4;j>=0;--j) vn=vn*r+v[j];
+                const double t=(1+r)*(1+r), delta=2.e-13*t*t;
+                const double roundoff=delta*(2*vn+delta);
+                double lead=std::abs(p[k]);
+                for(int j=0;j<k;++j)lead*=r;
+                if(lead>sum+roundoff) {ok=true;break;}
+            }
+            if(!ok)return false;
+            // Map the whole disk |tan((theta-mid)/2)|<=r back to the global chart.
+            const double t=std::tan(.5*wrap(mid-a.shift)),den=1-r*std::abs(t);
+            if(!(den>0 && insert(t,0,r*(1+t*t)/den+2.e-14))) return false;
+            arc[n++]={mid,2*r+2.e-13,k};
+        }
+        return true;
+    }
+};
+
+int roots(const Split& s, double* angles, Roots8* save=nullptr) {
+    double best = 0, c = 0, z = 0, shift = 0;
+    for (int j = 0; j < 16; ++j) {
+        const double a = PI*j/8, x = std::cos(a), y = std::sin(a);
+        double v[3]; cross_at(s, x, y, v);
+        const double score = std::fabs(v[0]*v[0] - v[1]*v[1] - v[2]*v[2]);
+        if (score > best) { best = score; c = -x; z = -y; shift = a - PI; }
+    }
+    if (!(best > 1e-16)) return -1;
+    double u[2][3][3], v[3][5] = {}, P[9] = {};
+    for (int i = 0; i < 2; ++i) for (int j = 0; j < 3; ++j) {
+        const double* e = s.even[i] + 3*j;
+        const double a = c*e[1] + z*e[2];
+        u[i][j][0] = e[0] + a; u[i][j][1] = 2*(c*e[2] - z*e[1]); u[i][j][2] = e[0] - a;
+    }
+    for (int k = 0; k < 3; ++k) {
+        const int f = (k+1)%3, g = (k+2)%3;
+        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j)
+            v[k][i+j] += u[0][f][i]*u[1][g][j] - u[0][g][i]*u[1][f][j];
+    }
+    for (int i = 0; i < 5; ++i) for (int j = 0; j < 5; ++j)
+        P[i+j] += v[0][i]*v[0][j] - v[1][i]*v[1][j] - v[2][i]*v[2][j];
+
+    double H[64] = {}, re[8], im[8];
+    if (!(std::fabs(P[8]) > 0)) return -1;
+    for (int j = 0; j < 8; ++j) { H[j] = -P[7-j]/P[8]; if (j) H[9*j-1] = 1; }
+    balanc(H, 8);
+    if (!hqr(H, 8, re, im)) return -1;
+    if(save){
+        save->shift=shift;std::copy_n(re,8,save->re);std::copy_n(im,8,save->im);
+        std::copy_n(P,9,save->p);
+        for (int j=0;j<5;++j)
+            save->vnorm[j]=std::abs(v[0][j])+std::abs(v[1][j])+std::abs(v[2][j]);
+        save->valid=true;
+    }
+    const int n=separated_roots(P, shift, re, im, angles);
+    if(save)save->separated=n;
+    return n;
+}
+
+// At a simple root the even equations must determine one q5, and the
+// remaining 6 x 2 homogeneous system must determine q1 modulo pi.
+bool lift(const Split& s, double q6, double& q5, double& q1) {
+    const double c = std::cos(q6), z = std::sin(q6);
+    double v[3]; cross_at(s, c, z, v);
+    if (!(std::fabs(v[0]) > std::sqrt(EPS))) return false;
+    const double x = v[1]/v[0], y = v[2]/v[0];
+    if (!(std::fabs(x*x + y*y - 1) < 1e-5)) return false;
+    const double p[9] = {1,c,z,x,x*c,x*z,y,y*c,y*z};
+    double best = 0, m = 0, n = 0, a[6] = {}, b[6] = {};
+    for (int i = 0; i < 6; ++i) {
+        for (int j = 0; j < 9; ++j) {
+            a[i] += s.odd[i][2*j]*p[j];
+            b[i] += s.odd[i][2*j+1]*p[j];
+        }
+        const double d = a[i]*a[i] + b[i]*b[i];
+        if (d > best) { best = d; m = a[i]; n = b[i]; }
+    }
+    if (!(best > EPS)) return false;
+    for (int i = 0; i < 6; ++i) if (!(std::fabs(a[i]*n - m*b[i]) <= 1e-5*best)) return false;
+    q1 = std::atan2(m, -n); q5 = std::atan2(y, x);
+    return true;
+}
+
+bool partner(const Robot& rb, const double* T, const double* q, double* other) {
+    other[0] = wrap(q[0] + PI); other[4] = q[4]; other[5] = q[5];
+    for (int j = 1; j < 4; ++j) other[j] = wrap(q[j]*rb.pair_sign[j-1] + rb.pair_offset[j-1]);
+    double M[16], X[16]; std::copy_n(rb.B, 16, M);
+    for (int j = 0; j < 6; ++j) {
+        rz_left(std::cos(other[j]), std::sin(other[j]), rb.F[j], X);
+        mul44(M, X, M);
+    }
+    for (int i = 0; i < 12; ++i) if (!(std::fabs(M[i] - T[i]) < rb.tol)) return false;
+    return true;
+}
+
+// Account for exactly two distinct, FK-verified configurations at every
+// real root BEFORE applying output filters. Any doubt discards the whole try.
+int solve_pairs(const Robot& rb, const double* T, Chain& ch, Work& w, double* Q, bool quick = false,
+                Split* keep=nullptr, Roots8* save=nullptr) {
+    make_chain(rb, SET, T, ch);
+    build_equations(rb, ch, w);
+    Split tmp_s; Split& s=keep?*keep:tmp_s;
+    if (!split(w, s)) return -1;
+    double angles[8];
+    const int nr = roots(s, angles,save);
+    // An effectively vanishing polynomial can be rounded to one with no
+    // real root. Never certify an empty result by this reduction alone.
+    if (nr <= 0) return -1;
+    for (int i = 0; i < nr; ++i) {
+        double q1, q5, temp[12]; bool cont = false, singular = false;
+        if (!lift(s, angles[i], q5, q1)) return -1;
+        if (complete(ch, w.W, q5, angles[i], q1, temp, 0, &cont) != 1 || cont) return -1;
+        double* q = Q + 12*i;
+        for (int j = 0; j < 6; ++j) q[(j+SET)%6] = temp[j];
+        if (!(polish(rb, T, q, singular, nullptr, nullptr, quick) < rb.tol) || singular) return -1;
+        for (int j = 0; j < 6; ++j) q[j] = wrap(q[j]);
+        if (!partner(rb, T, q, q+6)) return -1;
+
+        for (int side = 0; side < 2; ++side) {
+            const double* row = q + 6*side;
+            if (!(std::fabs(wrap(row[5] - angles[i])) <= 1e-5 && std::fabs(wrap(row[4] - q5)) <= 1e-5 &&
+                  std::fabs(wrap(row[0] - q1 - side*PI)) <= 1e-5)) return -1;
+            // Near the classification boundary the two numerical paths can
+            // round to different sides. Keep the original solve in that band.
+            const double d = std::sqrt(EPS);
+            if (near_singular(rb, row, NEAR_SIGMA*(1+d)) && !near_singular(rb, row, NEAR_SIGMA*(1-d))) return -1;
+            for (int k = 0; k < 2*i + side; ++k) {
+                double norm = 0;
+                for (int j = 0; j < 6; ++j) { double diff = wrap(row[j] - Q[6*k+j]); norm += diff*diff; }
+                if (!(norm > 1e-10)) return -1;
+            }
+        }
+    }
+    return 2*nr;
+}
+// Include inside paired_octic after solve_pairs.
+inline bool project(const Robot& rb,const double* T,const Arc& v,const Split& s){
+    // Enclose q5 by one non-vanishing even equation evaluated on the q6 arc.
+    const double c=std::cos(v.q),z=std::sin(v.q);
+    double score=0, lo=0, hi=0, mid=0;
+    for (int i=0;i<2;++i) {
+        double x[3],dx[3];
+        for(int j=0;j<3;++j){
+            const double* a=s.even[i]+3*j;
+            x[j]=a[0]+a[1]*c+a[2]*z; dx[j]=-a[1]*z+a[2]*c;
+        }
+        const double amp=std::sqrt(x[1]*x[1]+x[2]*x[2]);
+        if (!(amp>score+1.e-8))continue;
+        const double w=(std::abs(dx[0])+std::sqrt(dx[1]*dx[1]+dx[2]*dx[2])+v.r)*v.r+2.e-12;
+        const double a=(std::abs(x[0])-w)/amp,b=(std::abs(x[0])+w)/amp;
+        if(!(a>.9990 && a<=1))continue;
+        score=amp;lo=std::acos(std::min(1.,b));hi=std::acos(a);
+        mid=std::atan2(x[2],x[1])+(x[0]>0?PI:0);
+    }
+    if(!score)return false;
+    double h6[16],h5[16],h4[16],A[16];
+    mul44(T,rb.Fi[5],h6);
+    rz_left(c,-z,rb.Fi[4],A); mul44(h6,A,h5);
+    auto len=[](const double* a){return std::sqrt(a[3]*a[3]+a[7]*a[7]+a[11]*a[11]);};
+    const double reach=len(h6)+len(rb.Fi[4])+len(rb.Fi[3])+1.e-8;
+    const double lip=std::sqrt(1+4*reach*reach);
+    // Interpolate the fourth twist between its endpoints for fixed q6.
+    // D=Ad(E rotation) D0 has second derivative norm <= sqrt(1+4*reach^2).
+    const double w=(hi-lo)*.5+1.e-10;
+    const double margin=NEAR_SIGMA-1e-8-lip*(1.415*v.r+.5*w*w);
+    if(!(margin>1.e-6))return false;
+    auto twist=[](const double* a,double* b){
+        b[0]=a[7]*a[10]-a[11]*a[6]; b[1]=a[11]*a[2]-a[3]*a[10]; b[2]=a[3]*a[6]-a[7]*a[2];
+        b[3]=a[2]; b[4]=a[6]; b[5]=a[10];
+    };
+    double basis[3][6];
+    twist(rb.B,basis[0]); twist(h5,basis[1]); twist(h6,basis[2]);
+    auto dot=[](const double* a,const double* b){
+        double m=0;for(int j=0;j<6;++j)m+=a[j]*b[j];return m;
+    };
+    // Solve for the three coefficients. Recompute the actual residual.
+    double L[3][3];
+    for(int i=0;i<3;++i)for(int j=0;j<=i;++j){
+        double m=dot(basis[i],basis[j]);
+        for(int k=0;k<j;++k)m-=L[i][k]*L[j][k];
+        if(i==j){if(!(m>1.e-12))return false;L[i][j]=1/std::sqrt(m);}
+        else L[i][j]=m*L[j][j];
+    }
+    auto end=[&](double angle,double* x){
+        rz_left(std::cos(angle),-std::sin(angle),rb.Fi[3],A);mul44(h5,A,h4);
+        double t[6];twist(h4,t);
+        for(int j=0;j<3;++j){double m=dot(basis[j],t);for(int k=0;k<j;++k)m-=x[k]*L[j][k];x[j]=m*L[j][j];}
+        for(int j=2;j>=0;--j){
+            for(int k=j+1;k<3;++k)x[j]-=L[k][j]*x[k];
+            x[j]*=L[j][j];
+        }
+        for(int j=0;j<3;++j)for(int k=0;k<6;++k)t[k]-=x[j]*basis[j][k];
+        return std::sqrt(dot(t,t));
+    };
+    for (double sign:{-1.,1.}){
+        double a[3],b[3];
+        const double p=end(mid+sign*lo,a),q=end(mid+sign*hi,b);
+        double n=1;
+        for(int j=0;j<3;++j)if(a[j]*b[j]>0)n+=std::min(a[j]*a[j],b[j]*b[j]);
+        if(!(std::max(p,q)<margin*std::sqrt(n)))return false;
+    }
+    return true;
+}
+// The first and fifth axes span a plane together with the sixth one.
+// Get a uniform column-combination residual on a whole (q5,q6) rectangle.
+inline bool cover_rect(const Robot& rb,const double* T,const Arc& v,
+                       double mid,double lo,double hi){
+    double h6[16],h5[16],h4[16],A[16];
+    mul44(T,rb.Fi[5],h6);
+    auto len=[](const double* a){return std::sqrt(a[3]*a[3]+a[7]*a[7]+a[11]*a[11]);};
+    const double reach=len(h6)+len(rb.Fi[4])+len(rb.Fi[3])+1.e-8;
+    const double lip=std::sqrt(1+4*reach*reach);
+    const double w=(hi-lo)*.5+1.e-10;
+    // Fit D = a A + b E + c F at all four corners (A,E,F unaffected
+    // by q5). Interpolate the fitted coefficients bilinearly.
+    auto twist=[](const double* a,double* b){
+        b[0]=a[7]*a[10]-a[11]*a[6]; b[1]=a[11]*a[2]-a[3]*a[10]; b[2]=a[3]*a[6]-a[7]*a[2];
+        b[3]=a[2]; b[4]=a[6]; b[5]=a[10];
+    };
+    double basis[3][6];
+    twist(rb.B,basis[0]); twist(h6,basis[2]);
+    auto dot=[](const double* a,const double* b){
+        double m=0;for(int j=0;j<6;++j)m+=a[j]*b[j];return m;
+    };
+    double X[2][2][2][3],R[2][2][2]; // sign, q6 endpoint, q5 endpoint.
+    for(int j6=0;j6<2;++j6) {
+        const double q6=v.q+(j6?1:-1)*v.r;
+        rz_left(std::cos(q6),-std::sin(q6),rb.Fi[4],A); mul44(h6,A,h5);
+        twist(h5,basis[1]);
+        double L[3][3];
+        for(int i=0;i<3;++i)for(int j=0;j<=i;++j){
+            double m=dot(basis[i],basis[j]);
+            for(int k=0;k<j;++k)m-=L[i][k]*L[j][k];
+            if(i==j){if(!(m>1.e-12))return false;L[i][j]=1/std::sqrt(m);}
+            else L[i][j]=m*L[j][j];
+        }
+        for (int sign=0;sign<2;++sign)for(int j5=0;j5<2;++j5) {
+            const double angle=mid+(sign?1:-1)*(j5?hi:lo);
+            double* x=X[sign][j6][j5];
+            rz_left(std::cos(angle),-std::sin(angle),rb.Fi[3],A);mul44(h5,A,h4);
+            double t[6];twist(h4,t);
+            for(int j=0;j<3;++j){double m=dot(basis[j],t);for(int k=0;k<j;++k)m-=x[k]*L[j][k];x[j]=m*L[j][j];}
+            for(int j=2;j>=0;--j){
+                for(int k=j+1;k<3;++k)x[j]-=L[k][j]*x[k];
+                x[j]*=L[j][j];
+                if(!(std::abs(x[j])<=100))return false;
+            }
+            for(int j=0;j<3;++j)for(int k=0;k<6;++k)t[k]-=x[j]*basis[j][k];
+            const double res=std::sqrt(dot(t,t));
+            if(!std::isfinite(res))return false;
+            R[sign][j6][j5]=res;
+        }
+    }
+    for(int sign=0;sign<2;++sign){
+        const auto& x=X[sign];
+        double n=1,b=0,db=0,r=0;
+        for(int j=0;j<3;++j){
+            double low=0,high=0;
+            for(int i=0;i<4;++i){
+                const double a=x[i>>1][i&1][j];
+                if(!i || a<low)low=a;
+                if(!i || a>high)high=a;
+            }
+            if(low>0)n+=low*low;
+            if(high<0)n+=high*high;
+            if(j==1)b=std::max(std::abs(low),std::abs(high));
+        }
+        for(int j5=0;j5<2;++j5) {
+            db=std::max(db,std::abs(x[0][j5][1]-x[1][j5][1]));
+            for(int j6=0;j6<2;++j6)r=std::max(r,R[sign][j6][j5]);
+        }
+        // D has second derivative at most lip along either coordinate.
+        // For b E add b E'' and 2 b' E', where |b'| <= db/(2*v.r).
+        const double err=.5*lip*(w*w+v.r*((1+b)*v.r+db));
+        if(!(r+err+1.e-8<NEAR_SIGMA*std::sqrt(n)))return false;
+    }
+    return true;
+}
+inline bool narrow(const Robot& rb,const double* T,const Arc& v,const Split& s) {
+    const double c=std::cos(v.q),z=std::sin(v.q);
+    for(int i=0;i<2;++i){
+        double x[3],dx[3];
+        for(int j=0;j<3;++j){
+            const double* a=s.even[i]+3*j;
+            x[j]=a[0]+a[1]*c+a[2]*z; dx[j]=-a[1]*z+a[2]*c;
+        }
+        const double amp=std::sqrt(x[1]*x[1]+x[2]*x[2]);
+        if(!(amp>1.e-8))continue;
+        const double d=std::sqrt(dx[1]*dx[1]+dx[2]*dx[2]);
+        const double w=(std::abs(dx[0])+d+v.r)*v.r+2.e-12;
+        const double a=(std::abs(x[0])-w)/amp;
+        if(!(a>.9980 && a<=1.))continue;
+        // The q5 unit vector is already within sqrt(2*(1-a)) of its
+        // nominal direction. Preserve cancellation in the q6 derivative.
+        const double e=dx[0]-(x[0]>0?1:-1)*(dx[1]*x[1]+dx[2]*x[2])/amp;
+        const double dw=(std::abs(e)+d*std::sqrt(2*(1.-a)+1.e-12)+v.r)*v.r+2.e-12;
+        const double r=std::min(w,dw),u=(std::abs(x[0])-r)/amp;
+        if(!(u<=1.))continue;
+        const double lo=std::acos(std::min(1.,(std::abs(x[0])+r)/amp)),hi=std::acos(u);
+        const double mid=std::atan2(x[2],x[1])+(x[0]>0?PI:0);
+        if(cover_rect(rb,T,v,mid,lo,hi))return true;
+    }
+    return false;
+}
+
+// Let A..F be the unit joint directions, U the normalized projection of B
+// onto A-perp, and Z on E, close to its intersection with D. Take a force
+// through Z in direction W=(A.N)U-(U.N)A, N=E x F. Normalize W afterwards.
+// E and F have zero residual except for the E/F joint offset. The A and B
+// residuals are bounded by the distance from Z to the first axis (plus
+// the A/B joint offset), since W lies in span(A,B).
+inline bool test_force(const Robot& rb,const double* T,const Arc& v){
+    using V=const double*;
+    const auto& L=rb.F;
+    auto err=[](V m,double t,double l){
+        return std::sqrt(std::pow(m[3]-t*m[2],2)+std::pow(m[7]-t*m[6],2)+std::pow(m[11]-t*m[10]-l,2));
+    };
+    auto along=[](V m){return m[3]*m[2]+m[7]*m[6]+m[11]*m[10];};
+    const double h=along(L[3]),l=L[3][11];
+    const double ab=err(L[0],0,0),cd=err(L[2],0,0),de=err(L[3],h,l),ef=err(L[4],along(L[4]),0);
+    const double uc=1.415*(std::abs(L[0][10])+std::hypot(L[1][2],L[1][6]))+1.e-9;
+    if (!(ab+cd+de+ef<.003 && uc<.01 && std::abs(rb.B[3])<4 && std::abs(rb.B[7])<4 && std::abs(rb.B[11])<4))return false;
+    double H[16],Y[16],X[16];mul44(T,rb.Fi[5],H);
+    rz_left(std::cos(v.q),-std::sin(v.q),rb.Fi[4],X);mul44(H,X,Y);
+    double a[3],e[3],f[3],z[3],ae=0;
+    for(int j=0;j<3;++j){
+        a[j]=rb.B[4*j+2]; e[j]=Y[4*j+2]; f[j]=H[4*j+2];
+        z[j]=Y[4*j+3]-h*e[j]-rb.B[4*j+3]; ae+=a[j]*e[j];
+    }
+    double an=0,dist2=0;
+    for(int j=0;j<3;++j){
+        const int k=(j+1)%3,i=(j+2)%3;
+        an+=a[j]*(e[k]*f[i]-e[i]*f[k]);
+        double t=z[k]*a[i]-z[i]*a[k];dist2+=t*t;
+    }
+    const double zmax=std::sqrt(dist2)+(std::abs(h)+ef)*v.r+1.e-9;
+    const double min_an=std::abs(an)-v.r-1.e-9;
+    if(!(zmax<NEAR_SIGMA && min_an>1.e-6))return false;
+    // Up to orientation C differs from U by at most uc. In A-perp,
+    // (A x D) projected perpendicularly to U has norm |D.U|. Thus
+    // |U.N| |A x D| <= |(A x D).(E x F)|+|D.U|.
+    // The first term is at most |A.E| + |D.E|, uniformly on the arc.
+    const double num=std::abs(ae)+v.r+std::abs(L[3][10])+std::abs(L[2][10])+uc+1.e-9;
+    const double rc=cd+de+std::abs(l)*(uc+num/min_an);
+    return zmax*zmax+(zmax+ab)*(zmax+ab)+rc*rc+de*de+ef*ef < (NEAR_SIGMA-1.e-8)*(NEAR_SIGMA-1.e-8);
+}
+
+inline bool from_tensor(const Robot& rb,const double* T,double q1,double q5,double q6,double* q) {
+    double a[16],b[16],t[16],y[8];
+    mul44(T,rb.Fi[5],a);
+    rz_left(std::cos(q6),-std::sin(q6),rb.Fi[4],t);mul44(a,t,b);
+    rz_left(std::cos(q5),-std::sin(q5),rb.Fi[3],t);mul44(b,t,a);
+    mul44(rb.Bi,a,b);rz_left(std::cos(q1),-std::sin(q1),b,t);
+    dq_from44(t,y);
+    int best=0;
+    double v[8]={};
+    for(int i=0;i<8;++i){
+        for(int j=0;j<8;++j)v[i]+=rb.pair_inv[8*i+j]*y[j];
+        if(std::abs(v[i])>std::abs(v[best]))best=i;
+    }
+    if(!(std::abs(v[best])>.25))return false;
+    q[0]=q1;q[4]=q5;q[5]=q6;
+    for(int j=0;j<3;++j){
+        int k=4>>j;
+        q[1+j]=2*std::atan2(v[best|k],v[best&~k]);
+    }
+    return true;
+}
+
+// Last resort for one crowded q6 arc. The second axis lies near the line
+// through O in direction A x (Z - O), where Z is the fifth frame origin.
+// Use a fixed A,B,D,E,F relation over both independently counted arcs.
+inline bool with_shoulder(const Robot& rb,const double* T,const Arc& v,const Split& s){
+    if(!s.reliable || !(v.n>=4 && v.r<0.005))return false;
+    const auto& f=rb.F;
+    auto len=[](const double* h){return std::sqrt(h[3]*h[3]+h[7]*h[7]+h[11]*h[11]);};
+    if(!(len(rb.B)<4))return false;
+    const double ab=std::abs(f[0][10]),bc=1.415*std::hypot(f[1][2],f[1][6]);
+    const double off=len(f[0]);
+    // Bound |B.(Z-O)| link by link. Up to sign ||B-C|| <= bc.
+    const double bz=off+std::abs(f[1][11])+len(f[2])+std::hypot(f[3][3],f[3][7])
+                    +std::abs(f[3][11])*(std::abs(f[2][10])+bc);
+    if(!(ab+bz<.005)) return false;
+    double h6[16],h5[16],h4[16],M[16],J[5][6];
+    auto back=[&](double q,const double* H,int i,double* G){
+        rz_left(std::cos(q),-std::sin(q),rb.Fi[i],M);mul44(H,M,G);
+    };
+    auto twist=[](const double* a,double* b){
+        b[0]=a[7]*a[10]-a[11]*a[6]; b[1]=a[11]*a[2]-a[3]*a[10]; b[2]=a[3]*a[6]-a[7]*a[2];
+        b[3]=a[2]; b[4]=a[6]; b[5]=a[10];
+    };
+    mul44(T,rb.Fi[5],h6);back(v.q,h6,4,h5);
+    const auto O=rb.B;
+    twist(O,J[0]);twist(h6,J[4]);twist(h5,J[3]);
+    double U[16]={};double len2=0,w2=0;
+    for(int i=0;i<3;i++){
+        const int j=(i+1)%3,k=(i+2)%3;
+        const double t=O[j*4+2]*(h5[k*4+3]-O[k*4+3])-O[k*4+2]*(h5[j*4+3]-O[j*4+3]);
+        U[i*4+2]=t;U[i*4+3]=O[i*4+3];len2+=t*t;
+        const double u=h5[i*4+3]-O[i*4+3];w2+=u*u;
+    }
+    if(!(len2>1.e-10))return false;
+    const double rho=std::sqrt(len2);
+    for(int i=0;i<3;i++)U[i*4+2]/=rho;
+    twist(U,J[1]);
+    const double delta=len(rb.Fi[4])*v.r;
+    const double b_err=off+1.415*std::hypot(1.,len(O))*(ab+(bz+delta+ab*std::sqrt(w2)+4.e-11)/(rho-4.e-11))+1.e-8;
+    Split t{}; t.chart=s.chart;
+    for(int i=0;i<2;i++)for(int j=0;j<3;j++)for(int k=0;k<3;k++)t.even[i][3*j+k]=s.even[i][3*k+j];
+    double angles[8];Roots8 a;roots(t,angles,&a);
+    Cone c;
+    if(!c.census(t,a,.0025)||c.n!=1||c.arc[0].n!=v.n)return false;
+    const auto u=c.arc[0];
+    back(u.q,h5,3,h4);twist(h4,J[2]);
+    auto dot=[](const double* x,const double* y){double d=0;for(int j=0;j<6;j++)d+=x[j]*y[j];return d;};
+    // Choose coefficients by least squares, verify directly on the rectangle.
+    double H[4][4],x[4];
+    for(int i=0;i<4;i++){
+        for(int j=0;j<=i;j++){
+            double r=dot(J[i],J[j]);for(int k=0;k<j;k++)r-=H[i][k]*H[j][k];
+            if(i==j){if(!(r>1.e-12))return false;H[i][j]=1/std::sqrt(r);}
+            else H[i][j]=r*H[j][j];
+        }
+        double r=dot(J[i],J[4]);for(int k=0;k<i;k++)r-=H[i][k]*x[k];x[i]=r*H[i][i];
+    }
+    double n=1;
+    for(int i=3;i>=0;i--){for(int k=i+1;k<4;k++)x[i]-=H[k][i]*x[k];x[i]*=H[i][i];n+=x[i]*x[i];}
+    const double reach=len(h6)+len(rb.Fi[4])+len(rb.Fi[3])+1.e-8;
+    const double lip=std::hypot(1.,2*reach);
+    const double err=std::abs(x[1])*b_err+.5*lip*(std::abs(x[2])*(v.r*v.r+u.r*u.r)+std::abs(x[3])*v.r*v.r);
+    const double margin=(NEAR_SIGMA-1.e-8)*std::sqrt(n)-err;
+    if(!(margin>0))return false;
+    for(double d:{-v.r,v.r}){
+        back(v.q+d,h6,4,h5);twist(h5,J[3]);
+        for(double e:{-u.r,u.r}){
+            back(u.q+e,h5,3,h4);twist(h4,J[2]);
+            double r=0;
+            for(int k=0;k<6;k++){double p=J[4][k];for(int j=0;j<4;j++)p-=x[j]*J[j][k];r+=p*p;}
+            if(!(r<margin*margin))return false;
+        }
+    }
+    return true;
+}
+
+inline int cover_pairs(const Robot& rb,const double* T,Chain&,Work&,double* Q, const Split& s, const Roots8& a) {
+    // Dispatch only. A quartet is expensive to recover from a single
+    // hidden angle. Close values merely trigger the independent disk test.
+    bool crowded=false;
+    for(int j=0;j<8 && !crowded;++j){
+        const double u=a.re[j],d=1+u*u;
+        if(2*std::abs(a.im[j])>ROOT_TOL*d)continue;
+        int nclose=0;
+        for(int k=0;k<8;++k)
+            if(2*std::abs(u-a.re[k])<=ROOT_TOL*d && 2*std::abs(a.im[k])<=ROOT_TOL*d)++nclose;
+        crowded=nclose>=4;
+    }
+    if(!crowded)return -1;
+    Cone c6;
+    if(!c6.census(s,a) || c6.n==0) {
+        c6.n=c6.used=0;
+        if(!c6.census(s,a,.0025) || !c6.n)return -1;
+    }
+    int n=0;
+    bool excluded=false;
+    for(int i=0;i<c6.n;++i){
+        const auto& v=c6.arc[i];
+        if ((v.n!=1 || v.r>1.e-7) && (project(rb,T,v,s)||test_force(rb,T,v)||narrow(rb,T,v,s)||(c6.n==1&&with_shoulder(rb,T,v,s)))){excluded=true;continue;}
+        if (v.n!=1 || v.r>1.e-7) return -1;
+        double q1,q5;bool singular=false;
+        if (!lift(s,v.q,q5,q1)) return -1;
+        double* q=Q+6*n;
+        if(!from_tensor(rb,T,q1,q5,v.q,q))return -1;
+        if (!(polish(rb,T,q,singular)<rb.tol) || singular) return -1;
+        for(int j=0;j<6;++j)q[j]=wrap(q[j]);
+        if(!partner(rb,T,q,q+6))return -1;
+        for(int k=0;k<2;++k){
+            auto row=q+6*k;
+            if(!(std::abs(wrap(row[5]-v.q))<=v.r && std::abs(wrap(row[4]-q5))<=1.e-5 &&
+                 std::abs(wrap(row[0]-q1-k*PI))<=1.e-5))return -1;
+            if(near_singular(rb,row,NEAR_SIGMA+1.e-8))return -1;
+            for(int r=0;r<n+k;++r){
+                double dist=0;
+                for(int j=0;j<6;++j){double z=wrap(row[j]-Q[6*r+j]);dist+=z*z;}
+                if(!(dist>1.e-10))return -1;
+            }
+        }
+        n+=2;
+    }
+    return excluded ? n : -1;
+}
+
+}  // namespace paired_octic

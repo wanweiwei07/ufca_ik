@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ufca-ik"
-version = "0.6.0"
+version = "0.6.4"
 description = "All inverse kinematics solutions of any 6R manipulator: unified, fast, and complete algebraic inverse kinematics"
 readme = "README.md"
 requires-python = ">=3.9"

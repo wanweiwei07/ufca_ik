@@ -40,10 +40,13 @@ def compile_lib():
     flags = ["-O3", "-ffp-contract=off", "-std=c++17", "-shared"]      # no fused multiply-add: the same results on every processor
     if os.name == "nt":                                  # MinGW-w64; -static leaves no dependency on its runtime DLLs
         compilers = ["g++", r"C:\mingw64\bin\g++.exe", r"C:\msys64\ucrt64\bin\g++.exe", r"C:\msys64\mingw64\bin\g++.exe"]
-        flags += ["-static"]
+        # Since 0.6.4 the core has functions that use AVX2 where the processor offers it.  MinGW does not align the stack
+        # to 32 bytes, so every aligned vector move is assembled as an unaligned one.
+        flags += ["-static", "-Wa,-muse-unaligned-vector-move"]
     elif sys.platform == "darwin":
         compilers = ["c++", "clang++"]
-        flags += ["-fPIC"] + os.environ.get("ARCHFLAGS", "").split()
+        # The AVX2 functions of the core are left out on macOS: the wheels for Intel are tested without AVX2 there.
+        flags += ["-fPIC", "-DUFCA_NO_AVX2"] + os.environ.get("ARCHFLAGS", "").split()
     else:
         compilers = ["g++", "c++"]
         flags += ["-fPIC", "-pthread", "-static-libstdc++", "-static-libgcc"]

@@ -20,12 +20,15 @@
 // transform is rejected with a RangeError.
 //
 // Outline
-//   A target is solved in one of three ways, by the geometry of the arm and of the target.  info.path tells which.
+//   info.path tells which method solved the target.
+//   Paired solutions (path 8). When a half turn of joint 1 can be offset exactly by changing joints 2..4, try the
+//      equations for joints 5,6,1. Two equations independent of joint 1 give a polynomial of degree eight in the half
+//      angle of joint 6. Every real root must give two distinct verified solutions. On this path info.kept = 2,
+//      info.rootsQ4 counts those roots and info.candidates counts both rows of each pair. Otherwise continue with A to C.
 //   A. Special group (path 2 or 4).  Three neighbouring joints whose axes pass through one point or are all parallel make
 //      poses that fill a four-dimensional linear space (the loop is written in dual quaternions).  The three other joints
 //      then satisfy four linear equations: a 4 x 4 problem in the half angle of the middle one, with at most four roots
-//      (path is the degree found).  Anything uncertain rejects the result, a singular or near-singular solution included,
-//      and the target goes to C.
+//      (path is the degree found).  An uncertain result, including a possible split double root, goes to C.
 //   B. Skew pair (path 16, info.rows = 4).  Two neighbouring joints with skew axes are eliminated linearly, which leaves
 //      four equations in the four other joints.  One of these is hidden; the Dixon matrix of the three others is 6 x 6 of
 //      degree 4 in the hidden unknown, and its roots other than the eight at +-i are the eigenvalues of a 16 x 16 matrix.
@@ -68,7 +71,7 @@
 //      and info.margin holds the margin of each returned solution (negative outside the limits, Infinity without limits).
 //      The option limits: false sets the limits of a URDF text aside.  A joint whose range is wider than a whole turn has
 //      two angles inside its range for one posture, 2 pi apart: the one nearer to the middle of the range is given.
-//      info.regular is true only if a set is certified for the target (step 7), no angle is left undetermined at a
+//      info.regular is true only if the solve is certified, no angle is left undetermined at a
 //      root, and the Jacobian is not singular at a returned solution (a multiple solution or a point of a continuum).
 //   7. Certificate.  Every root of the 16 x 16 problem belongs to one solution, so a set of retained joints is certified
 //      for a target if the number of its roots that count as real, with multiplicity, equals the number of solutions it
@@ -1063,6 +1066,7 @@ function polish(rb, T, q) {
 //                   share the root) and the eliminated pair
 //                   from the coordinates of the left side in the span of the pair: linear, without iteration.
 const DIXON_LIMIT = 1e5;   // largest condition number of the leading matrix for which the roots of a Dixon matrix are used
+const FOLD_NEAR = 1e-3;    // a group counts as nearly one whose middle joint can bring its outer axes onto one line below this
 const FIT_MIN = 1e-4;      // a pair is eliminated by a Dixon loop only if the mutual moment of its axes is at least this, and
                            // the three unknown joints of the loop are at least this far from a special group
 function dqmul(a, ao, b, bo, c, co) {                                  // c = a b (8 numbers each, at the given offsets); c may be a or b
@@ -1212,8 +1216,12 @@ function groupSpecial(g1, g6) { groupPoses(g1, g6, _gsP); return span8(_gsP, 8, 
 // With the middle angle hidden,  K(q4) m = 0,  K = K0 cos(q4/2) + K1 sin(q4/2)  4 x 4,  m = (c3 c5, c3 s5, s3 c5, s3 s5).
 // The roots are at most four; the outer angles come from the null vector, which is a product (two solutions that share the
 // hidden angle are the two products in a null space of dimension two), and the eliminated joints from complete().
-// Anything uncertain rejects the result: returns the number of solutions in Qout, -1 if the result is rejected, -2 if the
-// group is not special.  st.groupRoots, st.candidates and st.degree describe an accepted result.
+// Anything uncertain rejects the result: returns the number of solutions in Qout (0: certainly none), -1 if the result is
+// rejected, -2 if the group is not special.  st.groupRoots, st.candidates and st.degree describe an accepted result.
+// A solution near a singularity (from 0.6.2) rejects the result only if a root that is counted once may be one half of a double
+// root: the eigenvalue computation gives a double root as two roots about 1e-7 rad apart, and each then gives one solution
+// although the root carries two.  The sign of it is a matrix at the root whose third pivot is below 1e-5 of the first, or
+// below the error bound of a double root.  Before 0.6.2 every solution near a singularity rejected the result.
 const _gN = f64(64), _gAq = f64(16), _gBq = f64(16), _gt8 = f64(8), _gLp = f64(8), _gK0 = f64(16), _gK1 = f64(16);
 const _gBm = f64(16), _gX = f64(32), _gM = f64(16), _gU = f64(16), _gth = f64(4), _gnv = f64(8), _gms = f64(8), _gx = f64(4);
 const _gcp = new Int32Array(4), _gcand = f64(64 * 6);
@@ -1260,7 +1268,9 @@ function groupSolve(rb, T, c, Qout) {
     th[0] = last;
   }
   const U = _gU, cp = _gcp, nv = _gnv, ms = _gms, x = _gx, cand = _gcand, q = _q;
-  let nc = 0;
+  let nc = 0, products = 0;                                                          // products: real product vectors found
+  let split = false;                                                                 // a root counted once may be half of a double root
+  const splitTol = Math.max(1e-5, slack);
   for (let r = 0; r < n4;) {
     // Roots closer than 1e-9 are one root.  Two solutions can share it: the matrix then has a null space of dimension two,
     // and the products in it are the two roots of a quadratic.  Three or more, or a null space of another dimension than
@@ -1277,6 +1287,7 @@ function groupSolve(rb, T, c, Qout) {
       for (let i = k; i < 4; i++) for (let j = k; j < 4; j++) if (Math.abs(U[4 * i + j]) > big) { big = Math.abs(U[4 * i + j]); pi = i; pj = j; }
       if (k === 0) piv0 = big;
       if (!(big > 1e-7 * piv0) || piv0 === 0) return -1;                             // more solutions share this angle than it has roots
+      if (mult === 1 && k === 2 && !(big > splitTol * piv0)) split = true;
       if (pi !== k) for (let j = 0; j < 4; j++) { const t = U[4 * k + j]; U[4 * k + j] = U[4 * pi + j]; U[4 * pi + j] = t; }
       if (pj !== k) { for (let i = 0; i < 4; i++) { const t = U[4 * i + k]; U[4 * i + k] = U[4 * i + pj]; U[4 * i + pj] = t; } const t = cp[k]; cp[k] = cp[pj]; cp[pj] = t; }
       for (let i = k + 1; i < 4; i++) { const f = U[4 * i + k] / U[4 * k + k]; for (let j = k; j < 4; j++) U[4 * i + j] -= f * U[4 * k + j]; }
@@ -1305,6 +1316,7 @@ function groupSolve(rb, T, c, Qout) {
         nm = 2;
       }
     }
+    products += nm;
     for (let v = 0; v < nm; v++) {
       const m0 = ms[4 * v], m1 = ms[4 * v + 1], m2 = ms[4 * v + 2], m3 = ms[4 * v + 3];
       const t3 = 2 * (m0 * m0 + m2 * m2 >= m1 * m1 + m3 * m3 ? Math.atan2(m2, m0) : Math.atan2(m3, m1));   // (c3, s3) times c5 or s5
@@ -1320,7 +1332,8 @@ function groupSolve(rb, T, c, Qout) {
   for (let i = 0; i < nc; i++) {
     for (let j = 0; j < 6; j++) q[(c.k + j) % 6] = cand[i * 6 + j];
     const res = polish(rb, T, q);
-    if (!(res < rb.tol) || st.jcond > 1e14 || nearSingular(rb, q, 0)) return -1;
+    if (!(res < rb.tol) || st.jcond > 1e14) return -1;
+    if (split && nearSingular(rb, q, 0)) return -1;                   // near a singularity and a root that may be double
     for (let j = 0; j < 6; j++) q[j] = wrap(q[j]);
     for (let u = 0; u < ns; u++) {
       let d2 = 0;
@@ -1332,7 +1345,8 @@ function groupSolve(rb, T, c, Qout) {
     ns++;
   }
   st.groupRoots = n4; st.degree = atI >= 2 ? 2 : 4; st.candidates = nc;
-  return ns ? ns : -1;
+  // No real product vector at all: the 4 x 4 problem, which loses nothing for a special group, has no real solution.
+  return ns ? ns : products ? -1 : 0;
 }
 
 // ---- a skew pair: Dixon
@@ -1480,13 +1494,18 @@ function dixonRoots16(D, th, limit) {
   for (let e = 0; e < 36; e++) { E[e] = X[e] - X[72 + e]; F[e] = X[36 + e] - X[108 + e]; }
   for (let i = 0; i < 6; i++) E[7 * i] += 1;
   for (let r = 0; r < 6; r++) for (let c = 0; c < 6; c++) { K[12 * r + c] = E[6 * r + c]; K[12 * r + 6 + c] = F[6 * r + c]; K[12 * (6 + r) + c] = F[6 * r + c]; K[12 * (6 + r) + 6 + c] = -E[6 * r + c]; }
-  let first = 0;
+  // The independent rows of K, nr of them.  Four in general: the roots +-i then have four eigenvectors each.  Two, or none, on
+  // an arm in which the joint between two axes can bring them onto one line: a product of three joint factors then vanishes
+  // at +-i for every target, and the roots +-i have five or six eigenvectors each.  The null space of K is taken out as it
+  // is, and the matrix that is left is (12 + nr) square.
+  let first = 0, size2 = 1, nr = 4;
+  for (let e = 0; e < 144; e++) size2 = Math.max(size2, X[e] * X[e]);
   for (let r = 0; r < 12; r++) { let v = 0; for (let c = 0; c < 12; c++) v += K[12 * r + c] * K[12 * r + c]; n2[r] = v; }
   for (let j = 0; j < 4; j++) {
     let p = 0;
     for (let r = 1; r < 12; r++) if (n2[r] > n2[p]) p = r;
-    if (j === 0) first = n2[p];
-    if (!(n2[p] > 1e-16 * first)) return -1;
+    if (j === 0) { first = n2[p]; if (!(first > 1e-16 * size2)) { nr = 0; break; } }  // K vanishes against the matrices it is made of
+    if (!(n2[p] > 1e-16 * first)) { nr = j; break; }
     for (let pass = 0; pass < 2; pass++) for (let i = 0; i < j; i++) {
       let d = 0;
       for (let c = 0; c < 12; c++) d += K[12 * p + c] * yp[12 * i + c];
@@ -1505,36 +1524,38 @@ function dixonRoots16(D, th, limit) {
       n2[r] = w;
     }
   }
-  for (let r = 0; r < 12; r++) if (n2[r] > 1e-16 * first) return -1;                 // more than four independent rows: other roots at +-i
+  if (nr === 4) { for (let r = 0; r < 12; r++) if (n2[r] > 1e-16 * first) return -1; }   // more than four independent rows: other roots at +-i
+  else if (nr & 1) return -1;                                                        // the rows of K come in pairs
+  const n = 12 + nr;                                                                 // the size of the matrix that is left
   A.fill(0);
-  for (let i = 0; i < 6; i++) A[16 * i + 6 + i] = 1;
+  for (let i = 0; i < 6; i++) A[n * i + 6 + i] = 1;
   for (let r = 0; r < 6; r++) for (let c = 0; c < 6; c++) {
-    A[16 * (6 + r) + c] = 0.5 * ((r === c ? 1 : 0) - X[6 * r + c] - X[72 + 6 * r + c]);
-    A[16 * (6 + r) + 6 + c] = -0.5 * (X[36 + 6 * r + c] + X[108 + 6 * r + c]);
+    A[n * (6 + r) + c] = 0.5 * ((r === c ? 1 : 0) - X[6 * r + c] - X[72 + 6 * r + c]);
+    A[n * (6 + r) + 6 + c] = -0.5 * (X[36 + 6 * r + c] + X[108 + 6 * r + c]);
   }
-  for (let r = 0; r < 6; r++) for (let j = 0; j < 4; j++) {
+  for (let r = 0; r < 6; r++) for (let j = 0; j < nr; j++) {
     let v = 0;
     for (let c = 0; c < 6; c++) v += E[6 * r + c] * yp[12 * j + c] + F[6 * r + c] * yp[12 * j + 6 + c];
-    A[16 * (6 + r) + 12 + j] = -0.5 * v;
+    A[n * (6 + r) + 12 + j] = -0.5 * v;
   }
-  for (let j = 0; j < 4; j++) for (let c = 0; c < 6; c++) {
+  for (let j = 0; j < nr; j++) for (let c = 0; c < 6; c++) {
     let a = 0, b = 0;
     for (let r = 0; r < 6; r++) { a += yp[12 * j + 6 + r] * ((r === c ? 1 : 0) + X[6 * r + c] + X[72 + 6 * r + c]); b += yp[12 * j + 6 + r] * (X[36 + 6 * r + c] + X[108 + 6 * r + c]); }
-    A[16 * (12 + j) + c] = 0.5 * a; A[16 * (12 + j) + 6 + c] = 0.5 * b;
+    A[n * (12 + j) + c] = 0.5 * a; A[n * (12 + j) + 6 + c] = 0.5 * b;
   }
-  for (let r = 0; r < 6; r++) for (let j = 0; j < 4; j++) {
+  for (let r = 0; r < 6; r++) for (let j = 0; j < nr; j++) {
     SY[4 * r + j] = 2 * yp[12 * j + 6 + r];
     let v = 0;
     for (let c = 0; c < 6; c++) v += (-(r === c ? 1 : 0) + X[6 * r + c] - X[72 + 6 * r + c]) * yp[12 * j + c] + F[6 * r + c] * yp[12 * j + 6 + c];
     SY[4 * (6 + r) + j] = v;
   }
-  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let v = 0; for (let r = 0; r < 12; r++) v += yp[12 * i + r] * SY[4 * r + j]; A[16 * (12 + i) + 12 + j] = 0.5 * v; }
+  for (let i = 0; i < nr; i++) for (let j = 0; j < nr; j++) { let v = 0; for (let r = 0; r < 12; r++) v += yp[12 * i + r] * SY[4 * r + j]; A[n * (12 + i) + 12 + j] = 0.5 * v; }
   const wr = _wr, wi = _wi;
-  balanc(A, 16); elmhes(A, 16);
-  if (!hqr(A, 16, wr, wi)) return -1;
+  balanc(A, n); elmhes(A, n);
+  if (!hqr(A, n, wr, wi)) return -1;
   const slack = 4 * best * Math.sqrt(Number.EPSILON);
   let k = 0, doubt = false;
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < n; i++) {
     const im = 2 * Math.abs(wi[i]) / (1 + wr[i] * wr[i] + wi[i] * wi[i]);
     if (im <= ROOT_TOL) th[k++] = wrap(delta + 2 * Math.atan(wr[i]));
     else if (im <= ROOT_TOL + slack) doubt = true;
@@ -1696,6 +1717,29 @@ function dixonRead(lp, th, q) {
   }
   return n === 2 ? 2 : 0;
 }
+// How far three neighbouring joints are from a group in which the middle joint can bring the axes of the two outer joints onto
+// one line (0 if it can; such a posture is singular).  ga: the link between the first two joints, gb: the link between the
+// last two.  With i the imaginary unit, a joint at tan(q / 2) = +-i is the factor 1 +- i k, and (1 + i k)(1 - i k) = 0.  The
+// product  (1 + i k) ga e gb (1 + s i k),  e = 1 or k, s = -1 for the same direction of the two axes and +1 for opposite
+// directions, is  X - s k X k + i (k X + s X k)  with X = ga e gb.  It vanishes for a real angle of the middle joint if its
+// values for e = 1 and e = k are dependent over the reals: the measure is the smaller singular value of these two vectors of
+// 16 numbers.  Where it vanishes the whole left side of a loop vanishes for every target: a root that belongs to no solution.
+const _fmX = f64(16), _fmT = f64(8), _fmKx = f64(8), _fmXk = f64(8), _fmKxk = f64(8), _fmP = f64(32);
+function foldMeasure(ga, gb) {
+  const X = _fmX, t = _fmT, kx = _fmKx, xk = _fmXk, kxk = _fmKxk, P = _fmP;
+  dqmul(ga, 0, gb, 0, X, 0); dqKright(ga, 0, 1, t, 0); dqmul(t, 0, gb, 0, X, 8);
+  let best = 1e300;
+  for (let s = -1; s <= 1; s += 2) {
+    for (let e = 0; e < 2; e++) {
+      dqKleft(X, 8 * e, 1, kx, 0); dqKright(X, 8 * e, 1, xk, 0); dqKright(kx, 0, 1, kxk, 0);
+      for (let c = 0; c < 8; c++) { P[16 * e + c] = X[8 * e + c] - s * kxk[c]; P[16 * e + 8 + c] = kx[c] + s * xk[c]; }
+    }
+    let uu = 0, vv = 0, uv = 0;
+    for (let c = 0; c < 16; c++) { uu += P[c] * P[c]; vv += P[16 + c] * P[16 + c]; uv += P[c] * P[16 + c]; }
+    best = Math.min(best, Math.sqrt(Math.max(0.5 * ((uu + vv) - Math.sqrt((uu - vv) * (uu - vv) + 4 * uv * uv)), 0)));
+  }
+  return best;
+}
 // Whether the pair of joints p + 1, p + 2 can be eliminated by a Dixon loop: its axes are skew and far enough from coplanar.
 // For the five pairs of the arm this is the mutual moment found when the links were set.  The pair p = 5, joints 6 and 1, is
 // joined by the target: cls is the class of the target, 0 for skew axes, and 4 if they are skew but closer to coplanar than
@@ -1705,10 +1749,11 @@ function pairSkew(rb, p, cls) { return p === 5 ? cls === 0 : rb._pairMu[p] >= FI
 // loop that starts three joints later (alt = 1).  Each of the two loops eliminates its last two joints.  A Dixon matrix is
 // singular for every angle if that pair is coplanar or the three unknown joints of the loop (the left joints other than the
 // hidden one) are a special group, and it is badly conditioned near these cases.  The three unknown joints start at the joint
-// g + 1; if the target does not enter this group (g <= 3), it must be far enough from special.
+// g + 1; if the target does not enter this group (g <= 3), it must be far enough from special.  The same holds if the middle
+// one of the three unknown joints can bring the axes of the two others onto one line (_foldTau).
 function dixonUsable(rb, j, alt, cls) {
   const g = alt ? (j + 4) % 6 : j;
-  return pairSkew(rb, ((alt ? j + 3 : j) + 4) % 6, cls) && (g > 3 || rb._groupTau[g] >= FIT_MIN);
+  return pairSkew(rb, ((alt ? j + 3 : j) + 4) % 6, cls) && (g > 3 || (rb._groupTau[g] >= FIT_MIN && rb._foldTau[g] >= FIT_MIN));
 }
 // Whether the hidden angle of set j can come from a Dixon matrix.
 function dixonPossible(rb, j, cls) { return dixonUsable(rb, j, 0, cls) || dixonUsable(rb, j, 1, cls); }
@@ -1746,11 +1791,17 @@ function targetClass(rb, T) {
   return Math.abs(d) < 1e-9 * Math.max(1, len) ? 1 : 0;
 }
 // The sets in the order in which they are tried for a target of class cls: first those whose hidden angle can come from a Dixon
-// matrix (if dixon is set), then the others, each part in the order KORDER.
+// matrix (if dixon is set), then the others, each part in the order KORDER.  Among the sets with a Dixon loop, those whose hidden
+// joint is an outer joint of every group whose middle joint can bring its outer axes onto one line come first (_foldOk): the
+// root that belongs to no solution then lies at +-i and is taken out with the others; with another hidden joint it is a root
+// of the hidden angle that the count cannot certify.
 function setOrder(rb, cls, dixon, ord) {
   let n = 0;
-  for (let pass = 0; pass < 2; pass++)
-    for (let i = 0; i < 6; i++) { const k = KORDER[i]; if ((dixon && dixonPossible(rb, k, cls)) === (pass === 0)) ord[n++] = k; }
+  for (let pass = 0; pass < 3; pass++)
+    for (let i = 0; i < 6; i++) {
+      const k = KORDER[i], rank = dixon && dixonPossible(rb, k, cls) ? (rb._foldOk[k] ? 0 : 1) : 2;
+      if (rank === pass) ord[n++] = k;
+    }
 }
 
 // ---------------------------------------------------------------- all solutions for one target
@@ -1878,6 +1929,225 @@ function fallback24(rb, T, failed16) {
   st.kept = kk; st.regular = reg;
   return n4;
 }
+// ---------------------------------------------------------------- paired solutions (path 8)
+// For x = (c2,s2) tensor (c3,s3) tensor (c4,s4) in half angles, G x = F1 z2 F2 z3 F3 z4.
+// Look for G (A2 tensor A3 tensor A4) = +/- k G with orthogonal 2 x 2 factors. Then q1 + pi
+// and qj' = sign[j] qj + offset[j] (j = 2..4) give a second solution with the same q5,q6.
+// The test is on all 64 coefficients, including the translation part, before any target is given.
+function halfTurnMap(g) {
+  const G = f64(64), X = f64(128), a = f64(8), h = f64(8);
+  for (let j = 0; j < 8; j++) {
+    a.set(g[0]);
+    for (let k = 0; k < 3; k++) {
+      if (j & (4 >> k)) dqKright(a, 0, 1, a, 0);
+      if (k < 2) dqmul(a, 0, g[k + 1], 0, a, 0);
+    }
+    dqKleft(a, 0, 1, h, 0);
+    for (let i = 0; i < 8; i++) { G[i * 8 + j] = a[i]; X[i * 16 + j] = h[i]; }
+    X[j * 16 + 8 + j] = 1;
+  }
+  if (!(solveCond(G.slice(), 8, X, 8) < 1e8)) return null;
+  // A 2 x 2 slice through the largest entry of G^-1 k G gives each factor up to scale.
+  let best = 0, row = 0, col = 0;
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+    const t = Math.abs(X[i * 16 + j]);
+    if (t > best) { best = t; row = i; col = j; }
+  }
+  const A = f64(12), offset = f64(3), sign = f64(3);
+  for (let k = 0; k < 3; k++) {
+    const bit = 4 >> k, i = row & ~bit, j = col & ~bit, p = 16 * i + j;
+    let x = X[p], y = X[p + 16 * bit];
+    const len = Math.sqrt(x * x + y * y);
+    if (!(len > 1e-10)) return null;
+    const s = x * X[p + 17 * bit] - y * X[p + bit] < 0 ? -1 : 1;
+    x /= len; y /= len;
+    A[4 * k] = x; A[4 * k + 1] = -s * y; A[4 * k + 2] = y; A[4 * k + 3] = s * x;
+    sign[k] = s; offset[k] = wrap(2 * Math.atan2(y, x));
+  }
+  let ep = 0, em = 0;
+  for (let j = 0; j < 8; j++) {
+    for (let k = 0; k < 8; k++) {
+      a[k] = G[8 * k + j];
+      X[k] = A[2 * (k >> 2) + (j >> 2)] * A[4 + (k & 2) + ((j >> 1) & 1)] * A[8 + 2 * (k & 1) + (j & 1)];
+    }
+    dqKleft(a, 0, 1, h, 0);
+    for (let i = 0; i < 8; i++) {
+      let u = 0;
+      for (let k = 0; k < 8; k++) u += G[8 * i + k] * X[k];
+      ep = Math.max(ep, Math.abs(u - h[i])); em = Math.max(em, Math.abs(u + h[i]));
+    }
+  }
+  return Math.min(ep, em) < 128 * Number.EPSILON ? { offset, sign } : null;
+}
+
+// For set k = 2, group the columns of each equation a + b cos(q1) + c sin(q1) as [b c | a].
+// Pivot first on [b c] to recover two equations independent of q1. Every a must be in their span,
+// which leaves six homogeneous equations in cos(q1), sin(q1).
+const _octRows = f64(27 * MAXR), _octEven = f64(18);
+function splitOctic(w) {
+  if (w.n < 8) return false;
+  const A = _octRows, R = w.R, E = _octEven;
+  for (let i = 0; i < w.n * 27; i += 27) for (let j = 0; j < 9; j++) {
+    A[i + 2 * j] = R[i + 3 * j + 1]; A[i + 2 * j + 1] = R[i + 3 * j + 2]; A[i + 18 + j] = R[i + 3 * j];
+  }
+  for (let k = 0; k < 8; k++) {
+    const start = k < 6 ? 0 : 18, end = k < 6 ? 18 : 27, p = 27 * k;
+    let norm = 0, pivot = 0;
+    for (let i = p; i < 27 * w.n; i += 27) {
+      let t = 0;
+      for (let j = start; j < end; j++) t += A[i + j] * A[i + j];
+      if (t > norm) { norm = t; pivot = i; }
+    }
+    if (!(norm > 1e-16)) return false;
+    const scale = 1 / Math.sqrt(norm);
+    for (let j = start; j < 27; j++) {
+      const t = A[p + j]; A[p + j] = A[pivot + j]; A[pivot + j] = t; A[p + j] *= scale;
+    }
+    for (let i = p + 27; i < 27 * w.n; i += 27) {
+      let dot = 0;
+      for (let j = start; j < end; j++) dot += A[i + j] * A[p + j];
+      for (let j = start; j < 27; j++) A[i + j] -= dot * A[p + j];
+      if (k === 5) {
+        let tail = 0;
+        for (let j = 0; j < 18; j++) tail += A[i + j] * A[i + j];
+        if (!(tail < 1e-24)) return false;
+      }
+    }
+    if (k >= 6) for (let j = 0; j < 9; j++) E[(k - 6) * 9 + j] = A[p + 18 + j];
+  }
+  for (let i = 0; i < 27 * w.n; i += 27) {
+    let a = 0, b = 0, err = 0;
+    for (let j = 0; j < 9; j++) { a += E[j] * R[i + 3 * j]; b += E[9 + j] * R[i + 3 * j]; }
+    for (let j = 0; j < 9; j++) { const t = R[i + 3 * j] - a * E[j] - b * E[9 + j]; err += t * t; }
+    if (!(err < 1e-23)) return false;
+  }
+  return true;
+}
+
+// At a given q6, the two rows u0, u1 annihilate (1, cos q5, sin q5). Their cross product
+// v satisfies v0^2 - v1^2 - v2^2 = 0, of degree at most eight in the tangent of the half angle.
+const _octU = f64(6), _octV = f64(3), _octCos = f64(16), _octSin = f64(16);
+for (let i = 0; i < 16; i++) { _octCos[i] = Math.cos(PI * i / 8); _octSin[i] = Math.sin(PI * i / 8); }
+function octicCross(c, s) {
+  const E = _octEven, u = _octU, v = _octV;
+  for (let i = 0; i < 6; i++) u[i] = E[3 * i] + c * E[3 * i + 1] + s * E[3 * i + 2];
+  v[0] = u[1] * u[5] - u[2] * u[4]; v[1] = u[2] * u[3] - u[0] * u[5]; v[2] = u[0] * u[4] - u[1] * u[3];
+}
+
+const _octQ = f64(18), _octW = f64(15), _octP = f64(9), _octH = f64(64), _octRad = f64(8);
+function octicRoots(th) {
+  const E = _octEven, v = _octV, Q = _octQ, W = _octW, P = _octP, H = _octH;
+  let best = 0, pole = 0;
+  for (let i = 0; i < 16; i++) {
+    octicCross(_octCos[i], _octSin[i]);
+    const score = Math.abs(v[0] * v[0] - v[1] * v[1] - v[2] * v[2]);
+    if (score > best) { best = score; pole = i; }
+  }
+  if (!(best > 1e-16)) return -1;
+  const shift = PI * pole / 8 - PI, c = -_octCos[pole], s = -_octSin[pole];
+  for (let i = 0; i < 18; i += 3) {
+    const a = c * E[i + 1] + s * E[i + 2];
+    Q[i] = E[i] + a; Q[i + 1] = 2 * (c * E[i + 2] - s * E[i + 1]); Q[i + 2] = E[i] - a;
+  }
+  W.fill(0); P.fill(0);
+  for (let k = 0; k < 3; k++) {
+    const f = 3 * ((k + 1) % 3), g = 3 * ((k + 2) % 3);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++)
+      W[5 * k + i + j] += Q[f + i] * Q[9 + g + j] - Q[g + i] * Q[9 + f + j];
+  }
+  for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++)
+    P[i + j] += W[i] * W[j] - W[5 + i] * W[5 + j] - W[10 + i] * W[10 + j];
+  if (!(Math.abs(P[8]) > 0)) return -1;
+  H.fill(0);
+  for (let j = 0; j < 8; j++) { H[j] = -P[7 - j] / P[8]; if (j) H[9 * j - 1] = 1; }
+  balanc(H, 8);
+  if (!hqr(H, 8, _wr, _wi)) return -1;
+  // With distinct trial roots zj the polynomial is the characteristic polynomial, up to scale,
+  // of diag(z) - w 1^T, wj = P(zj) / (P8 product_{k != j}(zj-zk)). Gershgorin disks about zj
+  // of radius 8 |wj| must be disjoint. Add an allowance for evaluating P in floating point.
+  let n = 0;
+  for (let j = 0; j < 8; j++) {
+    const x = _wr[j], y = _wi[j], absz = Math.sqrt(x * x + y * y);
+    let a = P[8], b = 0, den = a * a, size = Math.abs(a);
+    for (let k = 7; k >= 0; k--) {
+      const u = a * x - b * y + P[k]; b = a * y + b * x; a = u; size = size * absz + Math.abs(P[k]);
+      if (k !== j) { const dx = x - _wr[k], dy = y - _wi[k]; den *= dx * dx + dy * dy; }
+    }
+    if (!(den > 0 && Number.isFinite(den))) return -1;
+    const radius = 8 * (Math.sqrt(a * a + b * b) + 64 * Number.EPSILON * size) / Math.sqrt(den);
+    if (!Number.isFinite(radius)) return -1;
+    _octRad[j] = radius;
+    if (y !== 0) {
+      if (Math.abs(y) <= radius || 2 * Math.abs(y) <= ROOT_TOL * (1 + x * x + y * y)) return -1;
+    } else th[n++] = wrap(shift + 2 * Math.atan(x));
+    for (let k = 0; k < j; k++) {
+      const dx = x - _wr[k], dy = y - _wi[k], sum = radius + _octRad[k];
+      if (!(dx * dx + dy * dy > sum * sum)) return -1;
+    }
+  }
+  return n;
+}
+
+// Each separated real root must account for two distinct solutions before any filtering.
+// Recover one by complete() and Newton, the other by the verified map. Uncertain roots,
+// projections, ranks and rows too close to the near-singularity boundary use the full solve.
+const _octProducts = f64(9), _octA = f64(6), _octB = f64(6);
+const OCT_EPS = Math.sqrt(Number.EPSILON);
+function pairedSolve(rb, T, Qout) {
+  const pair = rb._halfTurn, th = _th4, A = _octRows, v = _octV, p = _octProducts, a = _octA, b = _octB, q = _q;
+  makeChain(rb, 2, T, ch); equations(rb, ch, wk);
+  if (!splitOctic(wk)) return -1;
+  const nr = octicRoots(th);
+  if (nr <= 0) return -1;   // an effectively vanishing octic cannot certify an empty result
+  st.cont = false;
+  let ns = 0;
+  for (let i = 0; i < nr; i++) {
+    const c = Math.cos(th[i]), s = Math.sin(th[i]);
+    octicCross(c, s);
+    if (!(Math.abs(v[0]) > OCT_EPS)) return -1;
+    const x = v[1] / v[0], y = v[2] / v[0];
+    if (!(Math.abs(x * x + y * y - 1) < 1e-5)) return -1;
+    p[0] = 1; p[1] = c; p[2] = s; p[3] = x; p[4] = x * c; p[5] = x * s; p[6] = y; p[7] = y * c; p[8] = y * s;
+    let best = 0, m = 0, n = 0;
+    for (let k = 0; k < 6; k++) {
+      let u = 0, w = 0;
+      for (let j = 0; j < 9; j++) { u += A[27 * k + 2 * j] * p[j]; w += A[27 * k + 2 * j + 1] * p[j]; }
+      a[k] = u; b[k] = w;
+      const norm = u * u + w * w;
+      if (norm > best) { best = norm; m = u; n = w; }
+    }
+    if (!(best > Number.EPSILON)) return -1;
+    for (let k = 0; k < 6; k++) if (!(Math.abs(a[k] * n - m * b[k]) <= 1e-5 * best)) return -1;
+    const q1 = Math.atan2(m, -n), q5 = Math.atan2(y, x);
+    if (complete(ch, wk.W, q5, th[i], q1, _cand, 0) !== 1 || st.cont) return -1;
+    for (let j = 0; j < 6; j++) q[(j + 2) % 6] = _cand[j];
+    if (!(polish(rb, T, q) < rb.tol) || st.jcond > 1e14) return -1;
+    for (let j = 0; j < 6; j++) q[j] = wrap(q[j]);
+    for (let side = 0; side < 2; side++) {
+      if (side) {
+        q[0] = wrap(q[0] + PI);
+        for (let j = 0; j < 3; j++) q[j + 1] = wrap(pair.offset[j] + pair.sign[j] * q[j + 1]);
+        _frame.set(rb._Bu);
+        for (let j = 0; j < 6; j++) {
+          rzLeft(Math.cos(q[j]), Math.sin(q[j]), rb._Fu[j], _link);
+          mul44(_frame, _link, _frame);
+        }
+        for (let j = 0; j < 12; j++) if (!(Math.abs(_frame[j] - T[j]) < rb.tol)) return -1;
+      }
+      if (Math.abs(wrap(q[5] - th[i])) > 1e-5 || Math.abs(wrap(q[4] - q5)) > 1e-5 ||
+          Math.abs(wrap(q[0] - q1 - side * PI)) > 1e-5) return -1;
+      if (nearSingular(rb, q, 0, 1e-3 * (1 + OCT_EPS)) && !nearSingular(rb, q, 0, 1e-3 * (1 - OCT_EPS))) return -1;
+      for (let k = 0; k < ns; k++) {
+        let norm = 0;
+        for (let j = 0; j < 6; j++) { const t = wrap(Qout[6 * k + j] - q[j]); norm += t * t; }
+        if (!(norm > 1e-10)) return -1;
+      }
+      Qout.set(q, 6 * ns++);
+    }
+  }
+  return ns;
+}
+
 // force16: -2 = the set is chosen from the counts; otherwise this set is tried (-1: none), and no other one.
 //
 // Certificate.  Every root of the 16 x 16 problem belongs to one solution, so a set of retained joints is certified for a
@@ -1893,23 +2163,27 @@ function solve(rb, T, Qout, force16 = -2) {                           // T: 16 n
   wk.path = 16; wk.n = 0;
   const free = force16 === -2;                                        // other sets may be tried
   const cls = targetClass(rb, T), dcls = cls === 0 && st.mu < FIT_MIN ? 4 : cls;     // for the Dixon loops: the pair 6-1 skew, but not far enough from coplanar
-  let ns = 0, solved = 0, cert = -1, disagree = false, firstFailed = false, regular = false, group = false, special = false;
+  let ns = 0, solved = 0, cert = -1, disagree = false, firstFailed = false, regular = false, reduced = false, special = false;
   let kk = 0, rows = 0, n4 = 0, nc = 0, path = 16, cont = false;      // the numbers that are reported
   if (free) {
     // Step A.  A set whose three eliminated joints are a special group: the 4 x 4 problem.  For the sets 1 .. 4 the arm alone
     // decides (found at construction); for the sets 0 and 5 the target joins the joints 6 and 1, and the group can be special
     // only if these two axes are coplanar and so are those of the other pair of the group.
-    for (let i = 0; i < 6 && !group; i++) {
+    for (let i = 0; i < 6 && !reduced; i++) {
       const k = KORDER[i];
       if (k >= 1 && k <= 4 ? !rb._special[k] : (cls === 0 || rb._pairKind[k === 0 ? 0 : 4] === 0)) continue;
       makeChain(rb, k, T, ch);
       const n = groupSolve(rb, T, ch, Qout);
       if (n === -2) continue;
       special = true;
-      if (n > 0) { group = true; ns = n; kk = k; rows = 4; n4 = st.groupRoots; nc = st.candidates; path = st.degree; regular = true; }
+      if (n >= 0) { reduced = true; ns = n; kk = k; rows = 4; n4 = st.groupRoots; nc = st.candidates; path = st.degree; regular = true; }   // 0: certainly no solution
+    }
+    if (!special && rb._halfTurn) {
+      const n = pairedSolve(rb, T, Qout);
+      if (n > 0) { reduced = true; ns = n; kk = 2; rows = wk.n; n4 = n / 2; nc = n; path = 8; regular = true; }
     }
   }
-  if (!group) {
+  if (!reduced) {
     // With a special group the problem has fewer than 16 solutions.  The other roots of a Dixon matrix then belong to no
     // solution, and the count of real roots cannot certify a set: the Dixon matrix is used only where no group is special.
     const useDixon = !rb._anySpecial && !special;
@@ -2121,7 +2395,7 @@ function parseURDF(text, baseLink, tipLink) {
 // joint in the frame of B, o in units of the size of the arm; J^T J - 1e-6 I has a Cholesky factor exactly when the smallest
 // singular value is above 1e-3.
 const _twists = f64(36), _chol = f64(36), _frame = f64(16), _link = f64(16);
-function nearSingular(rb, q, offset) {
+function nearSingular(rb, q, offset, threshold = 1e-3) {
   const Jt = _twists, L = _chol, M = _frame;
   M.set(rb._Bu);
   for (let i = 0; i < 6; i++) {
@@ -2134,7 +2408,7 @@ function nearSingular(rb, q, offset) {
       const b = 6 * j;
       let s = 0;
       for (let k = 0; k < 6; k++) s += Jt[a + k] * Jt[b + k];
-      if (i === j) s -= 1e-6;
+      if (i === j) s -= threshold * threshold;
       for (let k = 0; k < j; k++) s -= L[a + k] * L[b + k];
       if (i === j) {
         if (!(s > 0)) return true;
@@ -2150,7 +2424,8 @@ function nearSingular(rb, q, offset) {
 }
 
 // Near-singular rows are flagged, and removed when asked, after the solve, the counting and the ordering, so that the solutions
-// and the counts do not depend on the option.  Without info and with all rows kept, the test is not made.
+// and the counts do not depend on the option.  The getter info.filteredNearSingular can be read after every call.
+// Even if a bound rules out all normal rows, the fallback must run to count the removed rows exactly.
 function solveForOutput(rb, T, options) {
   const include = options?.includeNearSingular ?? rb.includeNearSingular;
   const Q = rb._solutions, mg = rb._margins, n = solve(rb, T, Q);
@@ -2261,12 +2536,19 @@ export class UfcaIK {
     this._groupTau = f64(4);                                          // how far the three joints are from a special group
     for (let p = 0; p < 5; p++) { this._pairKind[p] = linkKind(this._Fu[p]); this._pairMu[p] = this._pairKind[p] ? 0 : linkMoment(this._Fu[p]); }
     for (let g = 0; g < 4; g++) this._groupTau[g] = groupMeasure(this._gF[g + 1], this._gF[g]);
+    // The same joints: how far from a group whose middle joint can bring its outer axes onto one line.  Set k: its hidden joint
+    // (k + 4) is an outer joint of every such group, or nearly such a group; these sets are tried first.
+    this._foldTau = f64(4);
+    for (let g = 0; g < 4; g++) this._foldTau[g] = foldMeasure(this._gF[g], this._gF[g + 1]);
+    this._foldOk = [true, true, true, true, true, true];
+    for (let k = 0; k < 6; k++) for (let g = 0; g < 4; g++) if (this._foldTau[g] < FOLD_NEAR && (k + 3) % 6 !== g && (k + 3) % 6 !== g + 2) this._foldOk[k] = false;
     // set k = 1 .. 4, whose eliminated joints k, k + 1, k + 2 the target does not enter: they are a special group
     this._special = [false, false, false, false, false, false]; this._anySpecial = false;
     for (let k = 1; k <= 4; k++) {
       this._special[k] = this._pairKind[k - 1] !== 0 && this._pairKind[k] !== 0 && groupSpecial(this._gF[k], this._gF[k - 1]);
       if (this._special[k]) this._anySpecial = true;
     }
+    this._halfTurn = this._anySpecial ? null : halfTurnMap(this._gF);
     this.tol = tol;
     this.jointNames = jointNames;
     this.includeNearSingular = includeNearSingular;

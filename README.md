@@ -24,8 +24,8 @@ described under [Continuous families of solutions](#continuous-families-of-solut
 
 Paper: [arXiv:2612.20644](https://arxiv.org/abs/2612.20644). The paper describes version 0.1.0 of the code. The
 versions up to 0.5.0 keep the method of the paper and improve the implementation. Version 0.5.0 adds the curves of
-solutions of degenerate targets. Since version 0.6.0 a target is solved in one of three ways, which the geometry of
-the arm and of the target selects, and the method of the paper is the third of them. The solutions are the same.
+solutions of degenerate targets. Version 0.6.0 introduced two reductions in addition to the method of the paper.
+The current solver also checks for a half-turn symmetry in the elimination coefficients.
 The versions are listed under [Versions](#versions).
 
 Project page with live 3-D views of all solutions for fifteen commercial arms: https://wanweiwei07.github.io/ufca_ik/
@@ -219,7 +219,10 @@ the way of the solvers above.
   Fixed joints are merged. Revolute joints beyond six are held with `locked={joint name or index: angle}`.
 - `ik(T, info=None, include_near_singular=None)` returns an `(n, 6)` array with one solution per row, including
   rows outside the joint limits and near-singular rows. `include_near_singular=False` leaves the near-singular rows
-  out for this call. See [Near-singular solutions](#how-can-i-leave-near-singular-solutions-out).
+  out for this call. With this option and no `info`, C++ and NumPy can skip the 24x24 fallback if an upper bound
+  on the smallest singular value rules out every non-near-singular solution. This shortcut cannot certify the full
+  solution list. Passing `info` keeps the exact count of filtered rows. JavaScript always provides this count.
+  See [Near-singular solutions](#how-can-i-leave-near-singular-solutions-out).
 - Joint limits are read from a URDF file. With DH parameters or transforms, they are given as
   `limits=[(lower, upper), ...]` in radians, with `None` for a joint without a limit. They set the form and the
   order of the solutions as follows.
@@ -242,8 +245,12 @@ the way of the solvers above.
   reports the target as degenerate, for example when the target has a continuum of solutions, and when the list
   could not be certified. The entry `kept` is the index `k` of the set of retained joints that was used, which are the joints
   `k+3`, `k+4`, and `k+5` of the chain, counted cyclically. The entry `path` tells which computation gave the
-  solutions. It is 16 for a 16x16 eigenvalue problem and 24 for the fallback. It can also be 2 or 4, as the item
-  after the next one explains.
+  solutions. It is 16 for a 16x16 eigenvalue problem, 24 for the fallback, 2 or 4 for a special group and 8 for
+  a verified set of paired solutions.
+- On path 8, `kept=2` retains joints 5, 6 and 1. The legacy field `roots_q4` counts the real roots for joint 6.
+  Each root must give two distinct solutions related by a half turn of joint 1. The solver checks the roots and
+  both configurations of every pair before filtering. An empty root list, an ambiguous root or a failed check
+  sends the target back to the general solver. As with path 16, `regular` reports a numerical check.
 - The solver certifies the list of solutions of a target by a count. Every root of the 16x16 problem that counts as
   real belongs to one solution. A set of retained joints is therefore certified for a target when the number of
   these roots equals the number of solutions that the set returns. Close to a singular configuration a solution can
@@ -255,16 +262,14 @@ the way of the solvers above.
   first set that is certified, and `info["regular"]` is `True` only in this case. If no set is certified, it returns
   the solutions of all sets together, and `info["regular"]` is `False`. For an arm of general geometry the first
   set is certified for more than 99 percent of random targets, so the count does not change the time of a query.
-- Since version 0.6.0 a target is solved in one of three ways, which are described under [Versions](#versions).
-  If three neighbouring joints of the arm have axes that pass through one point or are all parallel, the angle of
+- If three neighbouring joints of the arm have axes that pass through one point or are all parallel, the angle of
   the middle one of the three other joints is a root of a 4x4 problem. `path` is then the degree of that problem,
-  2 or 4, which is not the number of solutions. If this computation is uncertain for a target, or if one of its
-  solutions is near singular, the target is solved by a 16x16 problem. The three implementations do the same.
+  2 or 4, which is not the number of solutions. If this computation is uncertain for a target, including when
+  a near-singular solution may come from a split double root, the solver tries a 16x16 problem.
 
 ## Method in brief
 
-These are the steps of the paper. Since version 0.6.0 they are the third of three ways in which a target is solved,
-and the fallback of the two others, which are described under [Versions](#versions).
+These are the steps of the paper. They also provide the general fallback when a reduction cannot certify a result.
 
 1. The matrices of the elimination hold coefficients of trigonometric polynomials. Values of the forward kinematics
    at a few equally spaced angles give these coefficients exactly, so nothing is derived symbolically.
@@ -281,7 +286,9 @@ and the fallback of the two others, which are described under [Versions](#versio
    how often another set had to take its place, and it tries first the set that seldom fails. A set that keeps
    failing therefore gives way to the next one. A target for which no set is certified is not counted, because a
    degenerate target can make a good set fail. These counts decide only the order in which the sets are tried.
-   They never decide whether a solution is found.
+   They never decide whether a solution is found. Since version 0.6.4 the C++ implementation does not count. It
+   tries the sets in a fixed order, so that the time of a query depends on the target alone and not on the
+   targets that the solver object has solved before. The NumPy and JavaScript implementations count as described.
 
 ## Continuous families of solutions
 
@@ -346,8 +353,9 @@ milliseconds. For a target without a curve, `ik_with_curves` costs about as much
 The JavaScript implementation has no `ik_with_curves`.
 
 **Files.** The curves need the files `_curves.py` and `_curve_numpy.py` next to the Python modules. The C++
-library must be built with the header files of `cpp/` next to `ufca_ik.cpp`. The files `dq_cases.h` and
-`dq_dixon_table.h` are always needed. Without the other headers the library is built for `ik` alone. The C functions of the curves are listed at the top of `cpp/ufca_ik.cpp`. The command
+library must be built with the header files of `cpp/` next to `ufca_ik.cpp`. The files `dq_cases.h`,
+`dq_dixon_table.h`, `normal_roots.h` and `normal_checks.h` are always needed. Without the other headers the library supports
+point queries only. The C functions of the curves are listed at the top of `cpp/ufca_ik.cpp`. The command
 `python benchmark/check_curves.py --cpp` checks both implementations of an installed package.
 
 ## Questions and answers
@@ -449,9 +457,11 @@ manipulators, on 1,375 manipulators with special geometry, and on 15 commercial 
 configuration, two solutions can lie very near each other. There the computed roots lose accuracy. The solver may
 then miss one of the two, or return two rows that differ by little more than the duplicate radius of 1e-5 rad.
 Since version 0.5.0 the solver certifies the list of solutions by a count, as described under
-[Conventions](#conventions), and it reports a target as regular only if the count holds. On a set of 4,705 targets,
-most of them close to singular configurations, the C++ implementation missed a solution on 12 targets, and it
-reported none of these 12 as regular. The count is a numerical test and not a proof. Near-singular rows are
+[Conventions](#conventions), and it reports a target as regular only if the count holds. On 4,705 test targets
+from 15 arms, version 0.6.3 of the C++ solver matched all 33,007 reference solutions above the near-singularity
+threshold. Near-singular reference rows remained unmatched on 20 targets. All 20 had `regular=False`.
+Version 0.6.4 matches the same 33,007 reference solutions.
+The count is a numerical check. Near-singular rows are
 flagged, as described under [Near-singular solutions](#how-can-i-leave-near-singular-solutions-out). In our tests no
 solution away from singular configurations was missed.
 
@@ -488,16 +498,34 @@ call. The compiled wrapper's `ik_batch` and `bench` take the same option.
 
 `info["near_singular"]` tells whether any solution found is near singular. The mask, the margins, and the count
 inside the joint limits refer to the returned rows. An empty array with a positive `filtered_near_singular` count
-means that all solutions found were left out. The option does not change `regular`, the counts of the retained
-joints, or the use of the fallback. A flag does not tell whether a solution was missed.
+means that all solutions found were left out. Filtering preserves `regular`. When you request only the rows
+away from singularities and omit `info`, C++ and NumPy may skip the 24x24 fallback if a bound excludes every
+requested row. Passing `info` always requests the exact number of filtered rows.
+
+For the compiled solver, use `Q, checked = ik.ik_normal(T)` to obtain only normal rows and a numerical
+check of their completeness. This uses the same path as `ik.ik(T, include_near_singular=False)` without
+`info`. A false flag means that the solver could not confirm the count. It still returns the normal rows
+it found. A true flag can include a check that the remaining roots are non-real or confined to near-singular
+neighborhoods. It does not establish how many near-singular rows are real.
+
+The C++ solver can recover candidates from a low-rank product matrix using the two unit-circle constraints
+and four product identities. It checks the polished rows against the original roots with multiplicities.
+For a Dixon polynomial, it can also check that a conjugate pair lies off the real axis. A small imaginary
+part alone never suffices to remove a root. If these checks fail, ordinary recovery and retries are available.
+
+When a normal-only query retries with another hidden joint, the compiled solver projects the previously
+polished solutions onto that joint. It skips back substitution only if it can account for the entire
+root list, including multiplicities. If any root remains unresolved, the solver performs ordinary
+recovery for the whole group. A retry can confirm all normal solutions (`checked`) while leaving
+the full solution set unconfirmed (`regular` is false). Requests for all solutions or for an exact
+filtered count bypass this shortcut.
 
 Each flag tests whether the smallest singular value of the spatial Jacobian is at most `1e-3`. The columns are
 `[origin × axis, axis]` in the reference frame of `B`, with lengths in units of the size of the arm, as defined
 under [Conventions](#conventions). The flags therefore do not depend on the unit of length or on the size of the
 arm. The threshold is a heuristic, and it depends on the reference origin. A Cholesky test on the shifted Gram matrix avoids
-computing the singular values. The test is skipped when all rows are requested and no dictionary is passed as
-`info`. The shorter computation of version 0.5.0 always makes it, because it gives a near-singular target back to
-the 16x16 problem.
+computing the singular values. Some reductions also check this threshold internally to decide whether to
+accept a result or fall back to a general solve.
 
 JavaScript accepts `{ includeNearSingular: false }` on construction or as the third argument of `ik` or `solve`.
 The corresponding fields are `nearSingular`, `nearSingularMask` and `filteredNearSingular`.
@@ -505,6 +533,10 @@ The corresponding fields are `nearSingular`, `nearSingularMask` and `filteredNea
 In C and C++, `ufcaik_solve` returns all rows. `ufcaik_solve_ex(robot, T, Q, info, 0, mask, &filtered)` leaves the
 near-singular rows out, and 1 as the fifth argument keeps them. The last two outputs are optional, with a buffer of
 32 unsigned bytes for the row flags and an integer for the number left out.
+`ufcaik_solve_normal(robot, T, Q, info, &checked)` writes the normal-only check to a separate integer.
+Both `info` and the check pointer can be null. The seven entries of `info` retain their layout and
+`info[0]` refers to the full regularity check. To request full recovery when filtering, pass a non-null
+`filtered` pointer to `ufcaik_solve_ex`.
 `ufcaik_solve_batch_ex` and `ufcaik_bench_ex` take the inclusion flag as the last argument.
 
 ## Versions
@@ -514,6 +546,42 @@ equations, the same 16x16 eigenvalue problem, and the same fallback. They change
 selected, how fast a solver object is made, and in which form and order the solutions are returned. Version 0.5.0
 adds two parts that are not in the paper. Version 0.6.0 solves most targets in a shorter way and keeps the method of
 the paper for the others.
+
+Version 0.6.4 changes the C++ implementation only. The functions are called as before. On 44,490 test targets
+the solutions away from singularities are the same as in version 0.6.3, and so is the flag `regular` of a query
+for all solutions. These are the targets of the three benchmark sets, the 4,705 test targets of the 15 commercial
+arms, and 15,000 further targets of these arms, of which 3,000 lie close to singular configurations.
+
+- The sets of retained joints are tried in a fixed order. Up to version 0.6.3 the solver counted the passes and
+  failures of each set and tried first the set that seldom failed. The time of a query therefore depended on the
+  targets that the solver object had solved before. Now it depends on the target alone, and a new solver object
+  is as fast as a used one. `ik.settle()` does nothing, and `ik.counts` returns zeros.
+- A query for the solutions away from singularities does less work on roots that can only give near-singular
+  solutions. This is the query `ik_normal(T)`, or `ik(T, include_near_singular=False)` without `info`. Before a
+  back substitution, the solver bounds the smallest singular value of the Jacobian over a whole range of a
+  joint angle. It skips a range whose bound lies below the threshold. When several solutions have nearly the
+  same angle of the hidden joint, it reads them from another joint. Every root must still be accounted for.
+  Otherwise the solve continues as in version 0.6.3.
+- On the 4,705 test targets of the 15 commercial arms, the longest time of this query falls from 3.1 ms to
+  0.11 ms, and the 99th percentile falls from 138 µs to 40 µs, with the call from Python. The check of
+  `ik_normal` holds on all 4,705 targets, against 4,556 in version 0.6.3.
+- After such a query without `info`, the internal flag for `regular` can be false for a regular target, because
+  the query ends when the solutions away from singularities are accounted for. A query with `info` reports
+  `regular` as before.
+- The back substitution of the 4x4 problem keeps both intersections of a line with the unit circle. On arms
+  with nearly parallel or nearly meeting axes, version 0.6.3 could miss a solution there and still confirm the
+  count.
+
+The NumPy and JavaScript implementations are those of version 0.6.3. They still count the passes and failures.
+
+Version 0.6.3 adds two shortcuts. The calling conventions and the default inclusion of near-singular solutions
+are unchanged.
+
+- C++, NumPy and JavaScript detect a half-turn symmetry from the elimination coefficients. On `path=8` they
+  solve a degree-eight polynomial for joint 6 and check two distinct configurations per real root. An
+  inconclusive check or an empty real-root list returns the target to the general solver.
+- When only solutions away from singularities are requested and no filtered count is needed, C++ and NumPy
+  can use a bound on the smallest singular value to skip the 24x24 fallback. This leaves `regular=False`.
 
 Version 0.6.0 solves a target in one of three ways, which the geometry of the arm and of the target selects. `ik`
 and `ik_with_curves` are called as before and return the same solutions. The C++ implementation is about one third

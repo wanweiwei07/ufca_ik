@@ -5,13 +5,17 @@
     ik = UfcaIKC(B, Fs)            # or UfcaIKC.from_dh(...), .from_urdf(...)
     Q = ik.ik(T)                     # (n, 6): all solutions found
     Q = ik.ik(T, include_near_singular=False)  # leave near-singular ones out for this target
+    Q, checked = ik.ik_normal(T)     # also check the count of the normal solutions
     sec, nsol = ik.bench(Ts, reps)   # time of reps * len(Ts) solves, measured inside the library
 
-No test poses are needed at construction.  A target is solved in one of three ways, by the geometry of the arm and of
-the target: a 4 x 4 problem if three neighbouring joints are a special group (their axes pass through one point or are all
-parallel); a Dixon matrix if a pair of neighbouring joints with skew axes can be eliminated; the eight equations of a set of
-three retained joints otherwise.  An uncertain result of the first way goes through the third.  ik.settle() makes the first
-counts of the sets.  ik.relink(B, Fs) keeps these counts.  The solutions
+No test poses are needed at construction.  The solver tries a 4 x 4 problem for a special group of three joints.
+When the coefficients admit a half-turn symmetry, it can solve a degree-eight polynomial and verify both solutions
+of each real root.  Uncertain results go through the general elimination using a Dixon matrix or three retained joints.
+When near-singular rows and their count are both omitted, a bound on the smallest singular value can rule out all
+requested rows before the 24 x 24 fallback.  Since 0.6.4 the sets of retained joints are tried in a fixed order, so that
+the time of a solve does not depend on the targets that the object has solved before: nothing is counted, and
+ik.settle() is kept for earlier code and does nothing.  ik.relink(B, Fs) gives the object new links and recomputes
+the symmetry.  The solutions
 come in a fixed order: by the margin to the joint limits when these are known (from a URDF file, or limits=...), otherwise by
 the joint angles; see ufca_ik.py.
 Lengths in meters.  A manipulator whose six link offsets add up to more than 50 m is rejected, and the object returns no
@@ -46,6 +50,10 @@ _lib.ufcaik_target.argtypes = [_dp, _dp]
 _lib.ufcaik_target.restype = ctypes.c_int
 _lib.ufcaik_near_singular.argtypes = [ctypes.c_void_p, _dp, ctypes.c_int, ctypes.c_void_p]
 _lib.ufcaik_solve_ex.restype = ctypes.c_int
+_solve_normal = getattr(_lib, "ufcaik_solve_normal", None)
+if _solve_normal is not None:
+    _solve_normal.argtypes = [ctypes.c_void_p, _dp, _dp, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+    _solve_normal.restype = ctypes.c_int
 _lib.ufcaik_bench_ex.restype = ctypes.c_double
 _lib.ufcaik_solve_batch_ex.restype = ctypes.c_double
 _lib.ufcaik_bench.restype = ctypes.c_double
@@ -126,6 +134,7 @@ class UfcaIKC:
         self._mask = np.empty(32, dtype=bool)
         self._mask_ptr = self._mask.ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte))
         self._filtered = ctypes.c_int()
+        self._normal_checked = ctypes.c_int()
         lim = _u._limits(limits); self.limits = None
         if lim is not None:
             lo, hi, has = lim; self.limits = [(float(lo[c]), float(hi[c])) if has[c] else None for c in range(6)]
@@ -133,12 +142,12 @@ class UfcaIKC:
         self._configured_limits = tuple(self.limits) if self.limits is not None else None
 
     def settle(self):
-        """the first counts for the choice of the set of retained joints, from three random targets of the arm itself, so
-        that the choice of the first solves does not rest on the targets of the caller (optional)"""
+        """does nothing since 0.6.4, in which the sets of retained joints are tried in a fixed order; kept for code written
+        for earlier versions, where it made the first counts of the sets from three random targets of the arm"""
         _lib.ufcaik_settle(self._rb)
 
     def relink(self, B, Fs):
-        """new links for this object; the counts of the sets of retained joints are kept.  For arms that differ in
+        """new links for this object.  For arms that differ in
         the shape of a link only and are solved once each (one joint of a longer chain held at different angles)."""
         self.B = np.ascontiguousarray(B, float); self.Fs = np.ascontiguousarray(np.array(Fs, float))
         if not _lib.ufcaik_try_relink(_p(self.B), _p(self.Fs), self._rb):
@@ -146,14 +155,14 @@ class UfcaIKC:
 
     @property
     def triples(self):
-        """The sets of retained joints that qualify at present, in the order in which they would be tried for a target that
-        leaves the axes of joints 6 and 1 skew.  Makes the first counts if needed.  The 4 x 4 problem of a special group
-        can use another set, reported in info["kept"]."""
+        """The sets of retained joints in the order in which they are tried for a target that leaves the axes of joints 6
+        and 1 skew.  The order is fixed since 0.6.4.  The 4 x 4 problem of a special group can use another set, reported
+        in info["kept"]."""
         _lib.ufcaik_settle(self._rb); ks = (ctypes.c_int * 6)(); return [ks[i] for i in range(_lib.ufcaik_triples(self._rb, ks))]
 
     @property
     def counts(self):
-        """passes and failures of each of the six sets of retained joints, as counted so far (old counts fade)"""
+        """passes and failures of each of the six sets of retained joints; all zero since 0.6.4, in which nothing is counted"""
         c = (ctypes.c_int * 12)(); _lib.ufcaik_counts(self._rb, c); return list(c[:6]), list(c[6:])
 
     @classmethod
@@ -171,8 +180,10 @@ class UfcaIKC:
 
     def ik(self, T, info=None, *, include_near_singular=None):
         """None uses the near-singular setting given at construction. When info is supplied, info["path"] reports 2 or 4
-        for the 4 x 4 problem of a special group (its degree), 16 for a 16 x 16 problem and 24 for the fallback;
-        info["rows"] is 4 when the 16 x 16 problem came from the Dixon matrix of an eliminated pair."""
+        for the 4 x 4 problem of a special group (its degree), 8 for verified pairs, 16 for a 16 x 16 problem and
+        24 for the fallback. On path 8, kept is 2 and the legacy roots_q4 field counts real roots for joint 6.
+        info["rows"] is 4 when the 16 x 16 problem came from the Dixon matrix of an eliminated pair.
+        Passing info requests an exact filtered count. Use ik_normal for the faster normal-only count check."""
         if np.iscomplexobj(T): raise ValueError(_u._BAD_TARGET)
         T = np.ascontiguousarray(T, float)
         if T.shape != (4, 4): raise ValueError(_u._BAD_TARGET)
@@ -189,6 +200,22 @@ class UfcaIKC:
                         margin=m, near_singular=bool(filtered or mask.any()), near_singular_mask=mask,
                         filtered_near_singular=filtered)
         return self._Q[:n].copy()
+
+    def ik_normal(self, T):
+        """Return (Q, checked) for normal solutions only, regardless of the constructor's inclusion flag.
+
+        checked is True if the numerical root count accounts for all normal solutions. False means that
+        the returned rows are unconfirmed. No count of near-singular rows is requested. For that count
+        or the full regular flag use ik(T, info, include_near_singular=False).
+        """
+        if _solve_normal is None:
+            raise ImportError("Rebuild the UFCA-IK shared library from cpp/ufca_ik.cpp to use ik_normal.")
+        if np.iscomplexobj(T): raise ValueError(_u._BAD_TARGET)
+        T = np.ascontiguousarray(T, float)
+        if T.shape != (4, 4): raise ValueError(_u._BAD_TARGET)
+        n = _solve_normal(self._rb, _p(T), _p(self._Q), None, ctypes.byref(self._normal_checked))
+        if n < 0: raise ValueError(_u._BAD_TARGET)
+        return self._Q[:n].copy(), bool(self._normal_checked.value)
 
     def _order(self, S):
         """S in the form and order of ik, the number of rows inside the joint limits, and the margin of each row"""

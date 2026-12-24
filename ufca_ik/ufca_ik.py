@@ -33,12 +33,22 @@ to the middle of the range is given.
     Q = ik.ik(T, include_near_singular=False)     # leave near-singular solutions out
 
 Outline
-    A target is solved in one of three ways, by the geometry of the arm and of the target.  info['path'] tells which.
+    info['path'] reports the problem used to solve the target.
+    Paired solutions (path 8).  If a half turn of joint 1 can be absorbed by an orthogonal change of each of the three
+       half-angle factors of joints 2, 3 and 4, the equations retaining joints 5, 6 and 1 may split into two independent
+       equations without joint 1 and six homogeneous in its sine and cosine.  The first two give an octic in joint 6.
+       Each isolated real root must recover two distinct solutions that meet the pose, including the ones a caller
+       may then filter out.  If the check is inconclusive the usual sets below are tried.
     A. Special group (path 2 or 4).  Three neighbouring joints whose axes pass through one point or are all parallel make
        poses that fill a four-dimensional linear space (the loop is written in dual quaternions).  The three other joints
        then satisfy four linear equations: a 4 x 4 problem in the half angle of the middle one, with at most four roots
-       (path is the degree found).  Anything uncertain rejects the result, a singular or near-singular solution included,
-       and the target goes to C.
+       (path is the degree found).  A problem with no real root that gives a solution has no solution, and the solve ends
+       there.  Anything uncertain rejects the result, a singular solution included, and the target goes to C.  A solution
+       near a singularity (sigma_min <= 1e-3, as for info['near_singular']) rejects it only if a root that is counted once
+       may be one half of a double root (from 0.6.2; before, it always did).  A double root comes out of the eigenvalue
+       computation as two roots about 1e-7 rad apart, each of which then gives one solution although the root carries
+       two.  The sign of it is a matrix at the root whose third singular value is below 1e-5 of the first, or below the
+       error bound of a double root.
     B. Skew pair (path 16, info['rows'] = 4).  Two neighbouring joints with skew axes are eliminated linearly, which leaves
        four equations in the four other joints.  One of these is hidden; the Dixon matrix of the three others is 6 x 6 of
        degree 4 in the hidden unknown, and its roots other than the eight at +-i are the eigenvalues of a 16 x 16 matrix.
@@ -50,6 +60,9 @@ Outline
        far from a special group, and the leading matrix has a condition number of at most 1e5 for the target.  An arm with
        a special group is not solved this way: its problem has fewer than 16 solutions, and the other roots of the Dixon
        determinant, which belong to no posture, can be real.
+       If the joint between two axes can bring these axes onto one line (a singular posture of the arm), the determinant
+       has more roots at +-i for every target.  They are taken out with the others, and of the sets that can use a Dixon
+       matrix those that hide one of the two joints of these axes are tried first.
     C. Otherwise the eight equations of a set of three retained joints (path 16, or 24 for the fallback), steps 0 to 5.
     The sets, the count that certifies a set, and info['regular'] (steps 6 and 7) are the same for B and C: the hidden joint
     of a set is its middle joint, and each set has two loops with a pair to eliminate and that joint hidden.
@@ -102,6 +115,8 @@ Outline
        info['near_singular'] reports whether any solution had spatial Jacobian sigma_min <= 1e-3 before filtering, with
        lengths in units of the size of the arm.
        info['filtered_near_singular'] counts excluded rows. info['near_singular_mask'] follows the returned rows.
+       When no counts or near-singular rows are requested and the target did not pass the regularity check, the
+       fallback may be skipped if a bound on the whole loop shows that every solution is near singular.
 """
 import functools
 import itertools
@@ -197,6 +212,59 @@ def _near_singular_mask(Q, Fs, B):
             except np.linalg.LinAlgError:
                 mask[i] = True
     return mask
+
+
+def _all_near(B, F, Fi, T, tol):
+    """Bound sigma_min over the entire closed loop in the same units as _near_singular_mask.
+    In each cyclic order A..F, projecting the directions of C, D and F onto B leaves four
+    twists in a space of dimension three. The Frobenius norm of the change bounds sigma_min.
+    Both arcs permitted by the projected closure must pass the bound in the same order."""
+    end = T @ Fi[5]
+    last_inv = np.linalg.inv(B) @ end
+    g, gi = F[:5] + [np.linalg.inv(last_inv)], Fi[:5] + [last_inv]
+    norm = np.linalg.norm
+    eps = tol + 32 * _EPS
+    span = 2 + norm(B[:3, 3]) + norm(T[:3, 3])
+    ang, trans = 4 * eps, 8 * eps * span
+    cap = norm(B[:3, 3]) + np.cumsum([0.] + [norm(f[:3, 3]) for f in F[:5]])
+    cap[5] = min(cap[5], norm(end[:3, 3]) + trans)
+    limit = (1e-3)**2
+    for step in (1, -1):
+        for start in range(6):
+            i, j, k, l, m, n = [(start + step * h) % 6 for h in range(6)]
+            A, U, C, D, E = (g[i], g[j], g[k], g[l], g[m]) if step == 1 else (gi[j], gi[k], gi[l], gi[m], gi[n])
+            sB, sC = math.hypot(U[0, 2], U[1, 2]) + ang, math.hypot(C[0, 2], C[1, 2]) + ang
+            d4 = sB + (abs(U[2, 2]) + ang) * sC
+            fixed = (1 + cap[k]**2) * sB**2 + (1 + cap[l]**2) * d4**2
+            if not fixed < limit: continue
+            # The remaining direction error is the sine between Rz(a) h and Z.
+            # Separate the translation along the last two axes and bound its remainder.
+            M = gi[n] if step == 1 else g[i]
+            h, Z, v, t = A[:3, 2], M[:3, 2], E[:3, 2], E[:3, 3]
+            lam = (t[:2] @ v[:2]) / (v[:2] @ v[:2] + _EPS)
+            b = t[2] - lam * v[2]
+            f = t - lam * v; f[2] = 0.
+            beta = norm(np.cross(f, v))
+            W, V = M[:3, 3] - lam * Z, D[:3, 3] + b * D[:3, 2]
+            pad = 32 * (trans + ang * span) * (1 + abs(b) + abs(lam))
+            err = sB * (norm(C[:2, 3]) + norm(V)) + abs(U[2, 2]) * sC * norm(V[:2]) + abs(f @ v) + pad
+            # |x cos(a) + y sin(a) - c| <= err + beta * sine. On either arc a derivative
+            # bound on acos gives an upper bound for the sine at every feasible angle.
+            x, y = h[:2] @ W[:2], h[0] * W[1] - h[1] * W[0]
+            c = h @ A[:3, 3] + U[2, 3] + U[2, 2] * (C[2, 3] + C[2, 2] * V[2]) - h[2] * W[2]
+            R2, wall = x*x + y*y, abs(c) + beta + err
+            if not R2 > wall*wall: continue
+            slope = norm(h[:2]) / math.sqrt(R2 - wall*wall)
+            if not slope * beta < 1: continue
+            H = math.sqrt(max(0., R2 - c*c))
+            for root in (-H, H):
+                u, w = (c*x - root*y) / R2, (c*y + root*x) / R2
+                axis = [u*h[0] - w*h[1], u*h[1] + w*h[0], h[2]]
+                bound = (norm(np.cross(axis, Z)) + slope * err + 2*ang + 64*_EPS) / (1 - slope * beta)
+                if not fixed + (1 + cap[n]**2) * bound**2 < limit: break
+            else:
+                return True
+    return False
 
 
 def _pose_res_batch(Q, Fs, B, T):
@@ -558,6 +626,7 @@ def _left_B(Gi):
 _FIT_MIN = 1e-4          # a pair is eliminated by a Dixon loop only if the mutual moment of its axes is at least this, and the
                          # three unknown joints of the loop are at least this far from a special group
 _DIXON_LIMIT = 1e5       # largest condition number of the leading matrix for which the roots of a Dixon matrix are used
+_FOLD_NEAR = 1e-3        # a group counts as nearly one whose middle joint can bring its outer axes onto one line below this
 _ONE8 = np.array([1.0, 0, 0, 0, 0, 0, 0, 0]); _K8 = np.array([0.0, 0, 0, 1, 0, 0, 0, 0])
 _CONJ8 = np.array([1.0, -1, -1, -1, 1, -1, -1, -1])                              # times this: the inverse of a unit dual quaternion
 
@@ -586,6 +655,98 @@ def _dq_left(a):
 _RK, _LK = _dq_right(_K8), _dq_left(_K8)                                         # x -> x k  and  x -> k x
 
 
+def _half_turn(g):
+    """Factor the action of a half turn of joint 1 on the half angles of joints 2 .. 4.
+    Every column of G is F1 z2 F2 z3 F3 z4 with each z in (1, k).  The three 2 x 2 orthogonal
+    factors give angle changes q -> sign*q + offset.  Accept only an identity of all coefficients."""
+    G = g[0][:, None]
+    for i in range(3):
+        if i: G = _dq_right(g[i]) @ G
+        G = np.stack([G, _RK @ G], axis=-1).reshape(8, -1)
+    try:
+        if not np.linalg.cond(G, 1) < 1e8: return None
+        L = np.linalg.solve(G, _LK @ G)
+    except np.linalg.LinAlgError:
+        return None
+    # At the largest entry all three factors are nonzero. Vary one pair of indices at a time.
+    r, c = divmod(int(np.abs(L).argmax()), 8)
+    K, signs, offsets = np.ones((1, 1)), [], []
+    for bit in (4, 2, 1):
+        M = L[np.ix_([r & ~bit, r | bit], [c & ~bit, c | bit])]
+        x, y = M[:, 0]; length = math.hypot(x, y)
+        if not length > 1e-10: return None
+        sign = math.copysign(1.0, x * M[1, 1] - y * M[0, 1])
+        signs.append(sign); offsets.append(2 * math.atan2(y, x))
+        K = np.kron(K, np.array([[x, -sign * y], [y, sign * x]]) / length)
+    A, B = G @ K, _LK @ G
+    if min(np.abs(A - B).max(), np.abs(A + B).max()) < 128 * _EPS:
+        return np.array(signs), _wrap(offsets)
+    return None
+
+
+def _right_space(Y):
+    """Remove the eight nonconstant products on the right of one system of 14 equations."""
+    c = np.einsum('xa,yb,abk->xyk', _D3, _D3, Y).reshape(9, 14)
+    U, s, _ = np.linalg.svd(c[1:].T)
+    return c[0], U[:, int((s > 1e-9 * s[0]).sum()):].T
+
+
+def _paired_operators(F, Fi):
+    """For k=2 the closing link enters only the left sides. Cache both right spaces and
+    evaluate the left sides as products on the 3 x 3 x 3 grid, batched over the grid indices."""
+    A = _q14((Fi[3] @ _RZN @ Fi[2])[None] @ (_RZN @ Fi[1])[:, None])
+    B = _q14((F[0] @ _RZ @ F[1])[None] @ (_RZ @ F[2])[:, None])
+    return ((_RZ @ F[4])[:, None] @ _RZ[None], _RZ @ F[0], _right_space(A),
+            _RZN, (_RZN @ Fi[4])[None] @ (_RZN @ Fi[3])[:, None], _right_space(B))
+
+
+_GRID3 = np.kron(np.kron(_D3, _D3), _D3)
+
+
+def _paired_rows(R):
+    """R retains q5, q6, q1. Only when the ranks add to eight may the independent constant
+    rows and homogeneous rows in cos(q1), sin(q1) be used separately."""
+    if len(R) < 8: return None
+    _, se, e = np.linalg.svd(R[..., 0].reshape(len(R), 9), full_matrices=False)
+    _, so, o = np.linalg.svd(R[..., 1:].reshape(len(R), 18), full_matrices=False)
+    if not (min(se[1], so[5]) > 1e-8 and max(se[2], so[6]) < 1e-12): return None
+    if not np.linalg.svd(R.reshape(len(R), 27), compute_uv=False)[7] > 1e-8: return None
+    return e[:2].reshape(2, 3, 3), o[:6].reshape(6, 9, 2)
+
+
+_POLES = np.arange(16) * (np.pi / 8)
+_POLE_PHI = np.array([np.ones(16), np.cos(_POLES), np.sin(_POLES)])
+
+
+def _paired_roots(E, root_tol=2e-3):
+    """The two rows u(q6) annihilate (1, cos q5, sin q5). Their cross product v satisfies
+    v0^2 - v1^2 - v2^2 = 0. Choose a pole away from the roots before the half-angle substitution."""
+    a, b = E @ _POLE_PHI
+    v = np.cross(a.T, b.T).T
+    score = np.abs(v[0]**2 - v[1]**2 - v[2]**2)
+    i = int(score.argmax())
+    if not score[i] > 1e-16: return None
+    c, s = -_POLE_PHI[1:, i]
+    a, b = E @ np.array([[1., 0., 1.], [c, -2*s, -c], [s, 2*c, -s]])
+    v = [np.convolve(a[j], b[k]) - np.convolve(a[k], b[j]) for j, k in ((1, 2), (2, 0), (0, 1))]
+    u, w, z = [np.convolve(t, t) for t in v]
+    P = (u - w - z)[::-1]
+    if not abs(P[0]) > 1e-16: return None
+    roots = np.roots(P)
+    # For distinct nodes z_i the matrix diag(z) - weights * ones^T has characteristic polynomial
+    # P/P[0], with weights_i = P(z_i)/(P[0] prod_{j != i}(z_i - z_j)). Enlarge its Gershgorin
+    # disks to centers z_i, including a polynomial evaluation margin. Each must isolate one root.
+    dist = np.abs(roots[:, None] - roots)
+    den = abs(P[0]) * np.prod(dist + np.eye(8), axis=1)
+    if not (den > 0).all(): return None
+    radius = 8 * (np.abs(np.polyval(P, roots)) + 64 * _EPS * np.polyval(np.abs(P), np.abs(roots))) / den
+    np.fill_diagonal(dist, np.inf)
+    if not (dist > radius[:, None] + radius).all(): return None
+    im = np.abs(roots.imag)
+    if ((im > 0) & ((im <= radius) | (2 * im <= root_tol * (1 + np.abs(roots)**2)))).any(): return None
+    return _wrap(_POLES[i] - np.pi + 2 * np.arctan(roots.real[im == 0]))
+
+
 def _dq(T):
     """the unit dual quaternion of a rigid transform"""
     R = T; tr = R[0, 0] + R[1, 1] + R[2, 2]
@@ -612,6 +773,17 @@ def _link_kind(G):
 def _link_moment(G):
     """the mutual moment of the two axes that the link G joins: their distance times the sine of their angle"""
     return abs(-G[1, 2] * G[0, 3] + G[0, 2] * G[1, 3])
+
+
+def _pivots(A, steps):
+    """the first pivots of an elimination with complete pivoting, in absolute value (0 for those after a vanishing one)"""
+    U = np.array(A, float); n = len(U); out = [0.0] * steps
+    for k in range(steps):
+        i, j = divmod(int(np.abs(U[k:, k:]).argmax()), n - k); i += k; j += k; out[k] = abs(U[i, j])
+        if out[k] == 0: break
+        U[[k, i]] = U[[i, k]]; U[:, [k, j]] = U[:, [j, k]]
+        U[k + 1:, k:] -= np.outer(U[k + 1:, k] / U[k, k], U[k, k:])
+    return out
 
 
 def _span(V, tol=1e-9):
@@ -664,6 +836,23 @@ def _group_special(g1, g6):
     """whether three neighbouring joints are a special group: their eight poses span exactly four dimensions (the three axes
     pass through one point, or are all parallel)"""
     return len(_span(_group_poses(g1, g6))) == 4
+
+
+def _fold_measure(ga, gb):
+    """How far three neighbouring joints are from a group in which the middle joint can bring the axes of the two outer
+    joints onto one line (0 if it can; such a posture is singular).  ga: the link between the first two joints, gb: the
+    link between the last two.  With i the imaginary unit, a joint at tan(q / 2) = +-i is the factor 1 +- i k, and
+    (1 + i k)(1 - i k) = 0.  The product  (1 + i k) ga e gb (1 + s i k),  e = 1 or k, s = -1 for the same direction of the
+    two axes and +1 for opposite directions, is  X - s k X k + i (k X + s X k)  with X = ga e gb.  It vanishes for a real
+    angle of the middle joint if its values for e = 1 and e = k are dependent over the reals: the measure is the smaller
+    singular value of these two vectors of 16 numbers.  Where it vanishes the whole left side of a loop vanishes for every
+    target: a root that belongs to no solution."""
+    X = (_dqmul(ga, gb), _dqmul(_RK @ ga, gb)); best = math.inf
+    for s in (-1.0, 1.0):
+        P = [np.concatenate([x - s * (_RK @ (_LK @ x)), _LK @ x + s * (_RK @ x)]) for x in X]
+        uu, vv, uv = float(P[0] @ P[0]), float(P[1] @ P[1]), float(P[0] @ P[1])
+        best = min(best, math.sqrt(max(0.5 * ((uu + vv) - math.sqrt((uu - vv) ** 2 + 4 * uv * uv)), 0.0)))
+    return best
 
 
 def _pair_equations(g):
@@ -734,7 +923,10 @@ def _dixon_roots(D, root_tol=2e-3):
     matrix of  x^4 + X3 x^3 + X2 x^2 + X1 x + X0.  Its eigenvalues +-i (four times each) belong to no solution; their
     invariant subspace is [y; -y], y in the null space of K = [[E, F], [F, -E]], E = I + X0 - X2, F = X1 - X3 (rank 4).
     With an orthonormal basis Yp of the rows of K, the companion matrix restricted to the complement
-    [[I, Yp'], [I, -Yp']] / sqrt(2) is 16 x 16.  Returns the angles (roots closer than 1e-9 once) and the number of
+    [[I, Yp'], [I, -Yp']] / sqrt(2) is 16 x 16.  On an arm in which the joint between two axes can bring them onto one line,
+    a product of three joint factors vanishes at +-i for every target, and the roots +-i have five or six eigenvectors
+    each: K then has rank 2 or 0, its null space is taken out as it is, and the matrix that is left is 14 x 14 or 12 x 12.
+    Returns the angles (roots closer than 1e-9 once) and the number of
     eigenvalues that count as real, -1 if one is too close to tell (as in roots_q4_16); None if the matrix is not fit for
     this target (condition number above the limit, or the roots +-i cannot be removed)."""
     best = None
@@ -753,11 +945,13 @@ def _dixon_roots(D, root_tol=2e-3):
     X0, X1, X2, X3 = (Li @ Dr[j] for j in range(4)); I6, O6 = np.eye(6), np.zeros((6, 6))
     E, F = I6 + X0 - X2, X1 - X3; G = np.hstack([E, F])
     sv, Vh = np.linalg.svd(np.vstack([G, np.hstack([F, -E])]))[1:]
-    if not (sv[3] > 1e-8 * sv[0] and sv[4] < 1e-8 * sv[0]): return None          # the roots +-i are not four times each
-    Yp = Vh[:4].T
+    size = max(1.0, max(float(np.abs(M).max()) for M in (X0, X1, X2, X3)))
+    nr = int((sv > 1e-8 * sv[0]).sum()) if sv[0] > 1e-8 * size else 0             # the independent rows of K; none if K vanishes
+    if nr > 4 or nr % 2: return None                                             # more than four: other roots at +-i
+    Yp = Vh[:nr].T
     S1 = np.block([[O6, 2 * I6], [I6 - X0 - X2, -X1 - X3]]); S3 = np.block([[O6, O6], [I6 + X0 + X2, X1 + X3]])
     S4 = np.block([[O6, 2 * I6], [-I6 + X0 - X2, X1 - X3]])
-    A = 0.5 * np.vstack([np.hstack([S1, np.vstack([np.zeros((6, 4)), -G @ Yp])]), np.hstack([Yp.T @ S3, Yp.T @ S4 @ Yp])])
+    A = 0.5 * np.vstack([np.hstack([S1, np.vstack([np.zeros((6, nr)), -G @ Yp])]), np.hstack([Yp.T @ S3, Yp.T @ S4 @ Yp])])
     z = np.linalg.eigvals(A); x, y = z.real, z.imag; im = 2 * np.abs(y) / (1 + x * x + y * y)
     slack = 4 * cn * math.sqrt(_EPS); real = im <= root_tol
     nreal = -1 if ((im > root_tol) & (im <= root_tol + slack)).any() else int(real.sum())
@@ -863,10 +1057,16 @@ class UfcaIK:
         self._pair_kind = [_link_kind(F) for F in self._Fu[:5]]         # 0 skew, 1 meeting, 2 parallel, 3 on one line
         self._pair_mu = [0.0 if kd else _link_moment(F) for kd, F in zip(self._pair_kind, self._Fu[:5])]
         self._group_tau = [_group_measure(self._gF[g + 1], self._gF[g]) for g in range(4)]
+        # The same joints: how far from a group whose middle joint can bring its outer axes onto one line.  Set k: its hidden
+        # joint (k + 4) is an outer joint of every such group, or nearly such a group; these sets are tried first.
+        self._fold_tau = [_fold_measure(self._gF[g], self._gF[g + 1]) for g in range(4)]
+        self._fold_ok = [all(not self._fold_tau[g] < _FOLD_NEAR or (k + 3) % 6 in (g, g + 2) for g in range(4)) for k in range(6)]
         # set k = 1 .. 4, whose eliminated joints k, k + 1, k + 2 the target does not enter: they are a special group
         self._special = [False] + [bool(self._pair_kind[k - 1] and self._pair_kind[k] and _group_special(self._gF[k], self._gF[k - 1]))
                                    for k in range(1, 5)] + [False]
         self._any_special = any(self._special)
+        self._half_turn = _half_turn(self._gF) if self._free and not self._any_special else None
+        if self._half_turn is not None: self._paired_ops = _paired_operators(self._Fu, self._Fi)
 
     @classmethod
     def from_dh(cls, *a, limits=None, include_near_singular=True, **k):
@@ -913,7 +1113,7 @@ class UfcaIK:
         target sits in G[5 - k]"""
         return self._Fu[k:5] + [self._Fu[5] @ np.linalg.inv(self._unit(T)) @ self._Bu] + self._Fu[:k]
 
-    # Nothing is tested at construction beyond the geometry of the links.  For a target, ONE set of retained joints is solved
+    # If neither the paired solve nor a special group settles the target, one set of retained joints is solved
     # first, from a Dixon loop if one of its two can be used (step B) and from its eight equations otherwise; the other
     # sets follow only if that set is not certified (step 7).  Which set is tried first is decided from the passes and
     # failures that the solves have counted (old counts fade), so a set that keeps failing gives way to the next one.  A pass
@@ -999,20 +1199,87 @@ class UfcaIK:
         angle if that pair is coplanar or the three unknown joints of the loop (the left joints other than the hidden one)
         are a special group, and badly conditioned near these cases: the pair must have a mutual moment of at least
         _FIT_MIN, and the three unknown joints, if the target does not enter them, must be at least that far from a
-        special group.  The pair of the joints 6 and 1 is joined by the target: cls is the class of the target, 0 for skew
-        axes, and 4 if they are skew but closer to coplanar than _FIT_MIN."""
+        special group.  The same holds if the middle one of the three unknown joints can bring the axes of the two others
+        onto one line (_fold_tau).  The pair of the joints 6 and 1 is joined by the target: cls is the class of the target,
+        0 for skew axes, and 4 if they are skew but closer to coplanar than _FIT_MIN."""
         p = ((j + 3 if alt else j) + 4) % 6; g = (j + 4) % 6 if alt else j
         skew = cls == 0 if p == 5 else self._pair_mu[p] >= _FIT_MIN
-        return skew and (g > 3 or self._group_tau[g] >= _FIT_MIN)
+        return skew and (g > 3 or (self._group_tau[g] >= _FIT_MIN and self._fold_tau[g] >= _FIT_MIN))
 
     def _dixon_possible(self, j, cls):
         return self._dixon_usable(j, 0, cls) or self._dixon_usable(j, 1, cls)
 
     def _set_order(self, cls, dixon):
         """the sets in the order in which they are tried for a target of class cls: first those whose hidden angle can come
-        from a Dixon matrix (if dixon is set), then the others, each part in the order _ORDER"""
+        from a Dixon matrix (if dixon is set), then the others, each part in the order _ORDER.  Among the sets with a Dixon
+        loop, those whose hidden joint is an outer joint of every group whose middle joint can bring its outer axes onto
+        one line come first (_fold_ok): the root that belongs to no solution then lies at +-i and is taken out with the
+        others; with another hidden joint it is a root of the hidden angle that the count cannot certify."""
         first = [k for k in _ORDER if dixon and self._dixon_possible(k, cls)]
+        first = [k for k in first if self._fold_ok[k]] + [k for k in first if not self._fold_ok[k]]
         return first + [k for k in _ORDER if k not in first]
+
+    def _paired_solve(self, T):
+        """Path 8. Every isolated real root must account for one distinct pair before any filtering."""
+        G = self.chain(2, T)
+        X, Y, A, U, V, B = self._paired_ops
+        W = self._Fi[1]
+        # For k=2 the grid dimensions are q5, q6, q1, respectively. G[3] closes the loop.
+        L = (X @ G[3])[:, :, None] @ Y
+        H = (U @ np.linalg.inv(G[3]))[None, None] @ V[:, :, None]
+
+        def left(M, space):
+            c, N = space
+            z = _GRID3 @ _q14(M).reshape(27, 14)
+            z[0] -= c
+            E = N @ z.T
+            return E / np.abs(E).max()
+
+        R = np.vstack([left(L, A), left(H, B)]).reshape(-1, 3, 3, 3)
+        rows = _paired_rows(R)
+        if rows is None: return None
+        E, O = rows
+        q6 = _paired_roots(E)
+        if q6 is None or not len(q6): return None  # a nearly vanishing octic cannot certify an empty result
+        # Two independent lines must give a unique q5. The six remaining rows must fix q1 modulo pi.
+        d = math.sqrt(_EPS)
+        phi6 = np.array([np.ones(len(q6)), np.cos(q6), np.sin(q6)])
+        a, b = E @ phi6
+        v = np.cross(a.T, b.T)
+        if not (np.abs(v[:, 0]) > d).all(): return None
+        phi5 = v / v[:, :1]
+        if not (np.abs((phi5[:, 1:]**2).sum(1) - 1.) < 1e-5).all(): return None
+        q5 = np.arctan2(phi5[:, 2], phi5[:, 1])
+        p = (phi5[:, :, None] * phi6.T[:, None]).reshape(len(q6), 9)
+        C = np.einsum('ij,kjl->ikl', p, O)
+        strength = (C*C).sum(2)
+        m, n = C[np.arange(len(q6)), strength.argmax(1)].T
+        best = strength.max(1)
+        if not (best > _EPS).all(): return None
+        if not (np.abs(C[..., 0] * n[:, None] - C[..., 1] * m[:, None]) <= 1e-5 * best[:, None]).all(): return None
+        q1 = np.arctan2(m, -n)
+        cand = []
+        for t5, t6, t1 in zip(q5, q6, q1):
+            branch = self.complete(G, W, t5, t6, t1)
+            if len(branch) != 1 or self._continuum: return None
+            cand.append(branch[0])
+        # k=2 means (q3,q4,q5,q6,q1,q2) in the relabelled chain. Check the association after Newton.
+        Q = self.refine(np.roll(cand, 2, axis=1), T)
+        if self._continuum or len(Q) != len(q6): return None
+        if not (np.abs(_wrap(Q[:, [0, 4, 5]] - np.column_stack([q1, q5, q6]))) <= 1e-5).all(): return None
+        sign, offset = self._half_turn
+        mate = Q.copy()
+        mate[:, 0] = _wrap(Q[:, 0] + np.pi)
+        mate[:, 1:4] = _wrap(Q[:, 1:4] * sign + offset)
+        S = np.vstack([Q, mate])
+        M, w, o = _fk_batch(S, self._Fu, self._Bu, frames=True)
+        if not np.abs(M[:, :3] - self._unit(T)[:3]).max() < self.tol: return None
+        i, j = np.triu_indices(len(S), 1)
+        if not (np.linalg.norm(_wrap(S[i] - S[j]), axis=1) > 1e-5).all(): return None
+        # Return to the original solve if rounding may affect a near-singular label.
+        sv = np.linalg.svd(np.concatenate([np.cross(o, w), w], axis=2), compute_uv=False)
+        if not (np.abs(sv[:, -1] - 1e-3) > 1e-3 * d).all(): return None
+        return S, len(R)
 
     def _group_solve(self, T, k):
         """Step A.  The set k if its three eliminated joints are a special group.  With N the complement of the span of
@@ -1022,7 +1289,7 @@ class UfcaIK:
         The roots are at most four; the outer angles come from the null vector, which is a product (two solutions that
         share the hidden angle are the two products in a null space of dimension two), and the eliminated joints from
         complete().  Anything uncertain rejects the result.  Returns None if the group is not special, False if the result
-        is rejected, else a dictionary: S (the solutions), k, roots, degree."""
+        is rejected, else a dictionary: S (the solutions; none if the problem certainly has no solution), k, roots, degree."""
         G = self.chain(k, T); g = [_dq(x) for x in G]
         basis = _span(_group_poses(g[0], g[5]))
         if len(basis) != 4: return None
@@ -1048,7 +1315,8 @@ class UfcaIK:
         degree = 2 if ((np.abs(x) < 1e-6) & (np.abs(np.abs(y) - 1) < 1e-6)).sum() >= 2 else 4   # two roots at +-i: no solution there
         th = np.sort(_wrap(d + 2 * np.arctan(x[im <= 2e-3])))
         if len(th) > 1 and th[0] + 2 * np.pi - th[-1] <= 1e-9: th = np.r_[th[-1] - 2 * np.pi, th[:-1]]   # two roots across the cut at pi
-        cand = []; W = np.linalg.inv(G[5]); r = 0
+        cand = []; W = np.linalg.inv(G[5]); r = 0; products = 0     # products: real product vectors found
+        split = False; split_tol = max(1e-5, 4 * cn * math.sqrt(_EPS))   # split: a root counted once may be half of a double root
         while r < len(th):
             # Roots closer than 1e-9 are one root.  Two solutions can share it: the matrix then has a null space of dimension
             # two, and the products in it are the two roots of a quadratic.
@@ -1057,8 +1325,11 @@ class UfcaIK:
             mult = e - r
             if mult > 2: return False
             tq = 0.5 * (th[r] + th[r + 1]) if mult == 2 else th[r]
-            _, sv, Vh = np.linalg.svd(K[0] * math.cos(tq / 2) + K[1] * math.sin(tq / 2))
+            Kq = K[0] * math.cos(tq / 2) + K[1] * math.sin(tq / 2); _, sv, Vh = np.linalg.svd(Kq)
             if not sv[3 - mult] > 1e-7 * sv[0]: return False            # more solutions share this angle than it has roots
+            if mult == 1:
+                pv = _pivots(Kq, 3)                                     # the third pivot, as the compiled core tests it
+                if not pv[2] > split_tol * pv[0]: split = True
             if not sv[4 - mult] < 1e-6 * sv[0]: return False            # the root is not accurate
             p = Vh[3]; ms = []
             if mult == 1:
@@ -1070,6 +1341,7 @@ class UfcaIK:
                 if abs(disc) <= 1e-10 * (p @ p) * (q @ q): return False                   # the two products coincide or nearly
                 if disc > 0:
                     w = -0.5 * (b + (math.sqrt(disc) if b >= 0 else -math.sqrt(disc))); ms = [w * p + dp * q, dq * p + w * q]
+            products += len(ms)
             for m in ms:
                 t3 = 2 * (math.atan2(m[2], m[0]) if m[0] ** 2 + m[2] ** 2 >= m[1] ** 2 + m[3] ** 2 else math.atan2(m[3], m[1]))
                 t5 = 2 * (math.atan2(m[1], m[0]) if m[0] ** 2 + m[1] ** 2 >= m[2] ** 2 + m[3] ** 2 else math.atan2(m[3], m[2]))
@@ -1078,7 +1350,10 @@ class UfcaIK:
                 if self._continuum:
                     self._continuum = False; return False
             r = e
-        if not cand or len(cand) > 32: return False
+        if not cand:
+            # No real product vector at all: the 4 x 4 problem, which loses nothing for a special group, has no real solution.
+            return False if products else dict(S=np.zeros((0, 6)), k=k, roots=len(th), degree=degree)
+        if len(cand) > 32: return False
         Q = np.empty((len(cand), 6)); Q[:, list(range(k, 6)) + list(range(k))] = np.array(cand)
         Fs, B, Tu = self._Fu, self._Bu, self._unit(T)
         Q = _polish_batch(Q, Fs, B, Tu); res = np.abs(_pose_res_batch(Q, Fs, B, Tu)).max(1); slow = res >= 1e-12
@@ -1086,7 +1361,8 @@ class UfcaIK:
             Q[slow] = _polish_batch(Q[slow], Fs, B, Tu, iters=24); res = np.abs(_pose_res_batch(Q, Fs, B, Tu)).max(1)
         if not (res < self.tol).all(): return False
         sv = np.linalg.svd(_res_jac_batch(Q, Fs, B, Tu)[1], compute_uv=False)
-        if (sv[:, -1] < 1e-7 * sv[:, 0]).any() or _near_singular_mask(Q, Fs, B).any(): return False
+        if (sv[:, -1] < 1e-7 * sv[:, 0]).any(): return False
+        if split and _near_singular_mask(Q, Fs, B).any(): return False   # near a singularity and a root that may be double
         Q = _wrap(Q)
         for i in range(1, len(Q)):
             if ((_wrap(Q[:i] - Q[i]) ** 2).sum(1) < 1e-10).any(): return False
@@ -1135,9 +1411,8 @@ class UfcaIK:
         YA = _q14(np.einsum('ij,bjk,kl,alm,mn->abin', Gi[1], _RZN, Gi[0], _RZN, W))          # [q1, q2, 14]
         YB = _q14(np.einsum('ij,bjk,kl,alm,mn->abin', G[4], _RZ, Wi, _RZ, G[0]))             # [q1, q6, 14]
         for Y, L in ((YA, LA), (YB, LB)):
-            c = np.einsum('xa,yb,abk->xyk', _D3, _D3, Y).reshape(9, 14)                        # row 0: constants
-            U, s, _ = np.linalg.svd(c[1:].T); r = int((s > 1e-9 * s[0]).sum()); N = U[:, r:].T
-            Lc = L.copy(); Lc[0, 0, 0] -= c[0]
+            c, N = _right_space(Y)
+            Lc = L.copy(); Lc[0, 0, 0] -= c
             E = np.einsum('rk,xyzk->rxyz', N, Lc); rows.append(E / np.abs(E).max())
         return np.concatenate(rows), W
 
@@ -1411,14 +1686,14 @@ class UfcaIK:
 
     def _solve(self, T, info, k, include=True, *, _curves=None, _others=True, _pick=False):
         """T: the target; k: the set that is solved first (None: no set is given).  _pick: an ordinary solve that leaves
-        the choice to the solver: a special group is looked for first (step A), and the set is chosen here from the counts.
+        the choice to the solver: try pairing and special groups, then choose the set here from the counts.
         _others=False: no other set is tried (settle).  _curves: the curve search observes one problem of the solve, the
         16 x 16 problem of the given set, or the 24 x 24 problem of the fallback if the given set fails the rank test; it
-        reads the eight equations only, so steps A and B are left out for it."""
+        reads the eight equations only, so pairing and steps A and B are left out for it."""
         self._continuum = False; free = self._free and _others; plain = _curves is None
         cls, mu = self._target_class(T)
         dcls = 4 if cls == 0 and mu < _FIT_MIN else cls                 # for the Dixon loops: the pair 6-1 skew, but not far enough from coplanar
-        group = None; special = False
+        group = paired = None; special = False
         if _pick and plain:
             # Step A.  For the sets 1 .. 4 the arm alone decides whether the eliminated joints are a special group (found
             # at construction); for the sets 0 and 5 the target joins the joints 6 and 1, and the group can be special only
@@ -1430,9 +1705,19 @@ class UfcaIK:
                 r = self._group_solve(T, j)
                 if r is None: continue
                 special = True
-                if r:
+                if r:                                                   # a result, which may be "certainly no solution"
                     group = r; break
-        if group is not None:
+        if _pick and plain and free and not special and self._half_turn is not None:
+            try:
+                with np.errstate(over='raise', divide='raise', invalid='raise'):
+                    paired = self._paired_solve(T)
+            except (np.linalg.LinAlgError, FloatingPointError):
+                paired = None
+            self._continuum = False
+        if paired is not None:
+            S, rows = paired
+            kk, nroots, path, regular = 2, len(S) // 2, 8, True
+        elif group is not None:
             S, kk, rows, nroots, path, regular = group['S'], group['k'], 4, group['roots'], group['degree'], True
         else:
             # With a special group the problem has fewer than 16 solutions.  The other roots of a Dixon matrix then belong
@@ -1472,6 +1757,12 @@ class UfcaIK:
                 # problems of the five other sets.  All solutions are returned together.
                 path = 16
                 if unsolved:
+                    # The fallback can add rows, but cannot certify this target. Only skip it
+                    # when none of the requested rows can exist and no exact count is needed.
+                    if (_pick and plain and not include and info is None
+                            and _all_near(self._Bu, self._Fu, self._Fi, self._unit(T), self.tol)
+                            and (not len(pool) or _near_singular_mask(pool, self._Fu, self._Bu).all())):
+                        return np.empty((0, 6))
                     r = self._set24(T, self._best24(T, k, failed), _curves); solved += 1
                     pool, _ = self._merge(pool, r['S'], T)
                     if first is None:
