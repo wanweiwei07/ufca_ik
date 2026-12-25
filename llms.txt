@@ -4,7 +4,7 @@
 
 - Input: the robot as DH parameters (standard or modified), a URDF file, or its link transforms, and a 4x4 target pose.
 - Output: one row per solution. Rows with spatial Jacobian sigma_min <= 1e-3, lengths taken in units of the size of the arm (the sum of its six link offset lengths), are flagged as near singular; include_near_singular=False leaves them out. No initial guess is needed.
-- Speed: the C++ implementation takes 18 microseconds per target for general geometry and 20 to 27 microseconds for commercial six-axis arms. The Python implementation takes 1.2 to 1.8 milliseconds.
+- Speed: the C++ implementation takes 17 microseconds per target for general geometry and 12 to 24 microseconds for commercial six-axis arms. The Python implementation takes 1.2 to 1.8 milliseconds.
 - Seven-axis arms are solved with one joint held at a given angle.
 - The robot is not classified, nothing is derived symbolically, and no code is generated for a robot.
 - Completeness: the method yields every isolated solution in exact arithmetic. The floating-point implementation finds every solution of a multistart numerical reference on 2,000 random manipulators, 1,375 manipulators with special geometry, and 15 commercial arms. Close to a singular configuration it may miss one of two nearly equal solutions or return two nearly equal rows.

@@ -97,7 +97,7 @@
   </div>
   <div class="card">
     <div class="big">Fast</div>
-    <p>all solutions in 18 &micro;s for general geometry and 20&ndash;27 &micro;s for commercial six-axis arms in C++, 1.2&ndash;1.8 ms in Python with NumPy</p>
+    <p>all solutions in 17 &micro;s for general geometry and 12&ndash;24 &micro;s for commercial six-axis arms in C++, 1.2&ndash;1.8 ms in Python with NumPy</p>
   </div>
   <div class="card">
     <div class="big">Complete</div>
@@ -135,8 +135,8 @@
     multiplication serves as a fallback, and we conjecture that the solver is then complete for every geometry.
     The solver treats general and special geometry in the same way, requiring no classification of the robot, no
     symbolic derivation, and no generated code. It can be applied to a new robot at once, including a seven-axis
-    arm with any joint held at any angle. A C++ implementation computes all solutions in 18&nbsp;&micro;s for
-    general geometry and 20&ndash;27&nbsp;&micro;s for commercial six-axis arms. In experiments on 2,000 random
+    arm with any joint held at any angle. A C++ implementation computes all solutions in 17&nbsp;&micro;s for
+    general geometry and 12&ndash;24&nbsp;&micro;s for commercial six-axis arms. In experiments on 2,000 random
     manipulators, 1,375 manipulators with special geometry, and 15 commercial arms, it finds every solution of a
     multistart numerical reference.
   </p>
@@ -272,8 +272,7 @@
     </thead>
     <tbody>
       <tr><td>This solver 0.1.0, C++ (as in the paper)</td><td>100%</td><td>100%</td><td>100%</td><td>26&ndash;29 &micro;s</td><td>0.36&ndash;0.38 ms</td></tr>
-      <tr><td>This solver 0.2, C++</td><td>100%</td><td>100%</td><td>100%</td><td>28&ndash;30 &micro;s</td><td>0.03&ndash;0.04 ms</td></tr>
-      <tr><td>This solver 0.6, C++</td><td>100%</td><td>100%</td><td>100%</td><td>21&ndash;24 &micro;s</td><td>0.03 ms</td></tr>
+      <tr><td>This solver 0.6.4, C++</td><td>100%</td><td>100%</td><td>100%</td><td>17&ndash;21 &micro;s</td><td>0.03 ms</td></tr>
       <tr class="sep"><td><a href="https://github.com/OstermD/EAIK">EAIK</a> 1.2.2</td><td>accepts none</td><td>93.3%*</td><td>93.0%*</td><td>12&ndash;15 &micro;s</td><td>0.09 ms</td></tr>
       <tr><td><a href="https://github.com/rpiRobotics/ik-geo">IK-Geo</a> (Rust)</td><td>3.1%</td><td>33.2%</td><td>32.8%</td><td>0.3&ndash;8 ms</td><td>none</td></tr>
       <tr><td><a href="https://github.com/personalrobotics/ssik">ssik</a> 9.1.0, compiled</td><td>all but one</td><td>77.3%</td><td>86.9%</td><td>0.20&ndash;0.35 ms</td><td>46&ndash;75 s</td></tr>
@@ -283,8 +282,8 @@
   </table>
   </div>
   <p class="note">
-    The table summarizes Table 9 of the paper. The rows of the versions 0.2 and 0.6 were measured after the paper, in the
-    same way and on the same machine. Since version 0.2, nothing is tested when a solver object is made, which shortens the first
+    The table summarizes Table 9 of the paper. The row of version 0.6.4 was measured after the paper with the published
+    wheel, in the same way and on the same machine. Since version 0.2, nothing is tested when a solver object is made, which shortens the first
     query for a new manipulator. All solvers were run on the same targets and on the same machine. The
     nondegenerate targets have 71,096 solutions in set A (2,000 random manipulators, 10 targets each), 19,384 in set B1
     (4,045 targets with special geometry), and 2,938 in set B2 (740 targets). A solution counts as found if the solver
@@ -519,8 +518,8 @@ Q = ik7.ik(T)                                                       # (n, 6): th
   <details class="qa">
     <summary>How fast is it?</summary>
     <p>
-      The C++ implementation returns all solutions of a target in 18&nbsp;&micro;s for general geometry and in 20 to
-      27&nbsp;&micro;s for commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first
+      The C++ implementation returns all solutions of a target in 17&nbsp;&micro;s for general geometry and in 12 to
+      24&nbsp;&micro;s for commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first
       query for a new manipulator takes about 0.03 ms, because nothing is derived or compiled for it. Before version 0.2,
       it took about 0.4 ms. The Python
       implementation, which needs only NumPy, takes 1.2 to 1.8 ms.

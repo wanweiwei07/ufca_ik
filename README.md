@@ -10,11 +10,11 @@ described under [Continuous families of solutions](#continuous-families-of-solut
 
 - **Unified.** Every 6R geometry is treated by the same computation, with no classification of the robot, no
   symbolic derivation, and no generated code. A seven-axis arm is solved with one joint held at any angle.
-- **Fast.** The C++ implementation computes all solutions in 18 microseconds for general geometry and in 20 to 27
+- **Fast.** The C++ implementation computes all solutions in 17 microseconds for general geometry and in 12 to 24
   microseconds for commercial six-axis arms. The Python implementation, which uses only NumPy, takes 1.2
   milliseconds for general geometry and 1.4 to 1.8 milliseconds for commercial six-axis arms. An arm with three
   neighbouring joints whose axes pass through one point or are all parallel has a smaller problem. The C++
-  implementation takes 13 to 17 microseconds for the UR3e, the Lite 6, and the RS007L.
+  implementation takes 12 to 15 microseconds for the UR3e, the Lite 6, and the RS007L.
 - **Complete.** The method is complete in exact arithmetic: it yields every isolated solution of a target. The
   implementation uses floating-point arithmetic. In experiments on 2,000 random manipulators, 1,375 manipulators
   with special geometry, and 15 commercial arms, it finds every solution of a multistart numerical reference.
@@ -167,15 +167,14 @@ The formats and the counting rule are described in [benchmark/README.md](https:/
 
 Three public solvers were run on the benchmark sets. The table gives the number of solutions that each solver
 finds, counted as returned, and the median time per query on a single core. The paper reports the versions, the
-settings, and the details. The rows of the versions 0.2 and 0.6 were measured after the paper, in the same way and on the
+settings, and the details. The row of version 0.6.4 was measured after the paper with the published wheel, in the same way and on the
 same machine. Since version 0.2, nothing is tested when a solver object is made, which shortens the first query for a new
 manipulator.
 
 | Solver | Set A | Set B1 | Set B2 | Time per query | First query for a new manipulator |
 |---|---|---|---|---|---|
 | This solver 0.1.0, C++ (as in the paper) | 71,096 | 19,384 | 2,938 | 26 to 29 µs | 0.36 to 0.38 ms |
-| This solver 0.2, C++ | 71,096 | 19,384 | 2,938 | 28 to 30 µs | 0.03 to 0.04 ms |
-| This solver 0.6, C++ | 71,096 | 19,384 | 2,938 | 21 to 24 µs | 0.03 ms |
+| This solver 0.6.4, C++ | 71,096 | 19,384 | 2,938 | 17 to 21 µs | 0.03 ms |
 | [EAIK](https://github.com/OstermD/EAIK) 1.2.2 | accepts no manipulator | 3,452 of the 3,698 solutions of the 756 targets that it accepts | 344 of the 370 solutions of the 89 targets that it accepts | 12 to 15 µs | 0.09 ms |
 | [IK-Geo](https://github.com/rpiRobotics/ik-geo), Rust implementation | 2,236 | 6,441 | 964 | 0.3 to 8 ms | none |
 | [ssik](https://github.com/personalrobotics/ssik) 9.1.0, compiled solvers | 71,095 | 14,987 | 2,554 | 0.20 to 0.35 ms | 46 to 75 s without a closed form |
@@ -440,7 +439,7 @@ Q = Q[((Q >= lower) & (Q <= upper)).all(axis=1)]      # lower, upper: the limits
 
 ### How fast is it?
 
-The C++ implementation returns all solutions of a target in 18 µs for general geometry and in 20 to 27 µs for
+The C++ implementation returns all solutions of a target in 17 µs for general geometry and in 12 to 24 µs for
 commercial six-axis arms, on one core of an Intel Core Ultra 9 285K processor. The first query for a new manipulator
 takes about 0.03 ms, because nothing is derived or compiled for it. Before version 0.2, it took about 0.4 ms.
 The Python implementation, which needs only NumPy, takes 1.2 to 1.8 ms.
